@@ -55,7 +55,8 @@ function useBankTool({name, view, edits, enabled, revision, heights, onNote}: Ba
   const [armed, setArmed] = useState(false);       // (changes apply: the strength was set; for a picked banking any change)
   const [banked, setBanked] = useState<string | null>(null);   // (this marking's banking in the draft)
   const [status, setStatus] = useState<string | null>(null);
-  const [requests] = useState(() => new Latest());   // (a road marked after Mark again, a pin moved, Esc or another tool is dropped)
+  const [reading, setReading] = useState<string | null>(null);
+  const [requests] = useState(() => new Latest(setReading));   // (a road marked after Mark again, a pin moved, Esc or another tool is dropped)
   const ready = way !== null;
   const say = useCallback((text: string) => { setStatus(text); onNote(text); }, [onNote]);
 
@@ -130,7 +131,7 @@ function useBankTool({name, view, edits, enabled, revision, heights, onNote}: Ba
       setPoints(next); setWay(null); setBlockers([]); setStatus(next.length === 2 ? "Marking the road…" : null);
       const picked = banked ? {id: banked, bank: {...(heights.find(h => h.id === banked) as HeightChange & {bank: BankFacts}).bank,
         banking, side, limit}, moved: true} : undefined;
-      if (next.length === 2) void mark(next, token, picked);
+      if (next.length === 2) void requests.track(token, "Marking the road…", mark(next, token, picked));
     }, k => { requests.drop(); session.cancel(); setPoints(points.filter((_p, i) => i !== k)); setWay(null); setBlockers([]); setStatus(null); });
     return () => view.setPinned(() => {}, () => {});
   }, [enabled, points, view, session, requests, mark, banked, heights, banking, side, limit]);
@@ -138,7 +139,7 @@ function useBankTool({name, view, edits, enabled, revision, heights, onNote}: Ba
   useEffect(() => {
     if (!enabled || !ready || !armed || crowded || points.length !== 2 || session.isCurrent(points, banking, side, limit)) return;
     const timer = setTimeout(() => {
-      say("Banking road…");
+      setStatus("Banking road…");
       void session.apply(points, banking, side, limit).then(result => {
         if (result === "undone") clear();
         else if (result === "applied") { setBanked(session.applied()); say(`Road banked to ${percent(banking)} between A and B. Save to write the track.`); }
@@ -154,7 +155,7 @@ function useBankTool({name, view, edits, enabled, revision, heights, onNote}: Ba
 
   const remove = () => {
     if (!banked || points.length !== 2) return false;
-    say("Restoring the road…");
+    setStatus("Restoring the road…");
     void session.restore(points).then(result => {
       if (result === "reset" || result === "undone") { clear(); say("Banking deleted: the road as it was built. Save to write the track."); }
       else if (result !== "cancelled") say(`Not changed: ${result}`);
@@ -162,7 +163,7 @@ function useBankTool({name, view, edits, enabled, revision, heights, onNote}: Ba
     return true;
   };
 
-  return {points, way, banking, side, limit, banked, ramps, fits, clear, remove,
+  return {reading, points, way, banking, side, limit, banked, ramps, fits, clear, remove,
     /** What the bar says: an overlap of the estimated transitions first (nothing is applied then), else the last word. */
     status: crowded ? OVERLAP : status,
     /** A click on a road: a highlighted banking is picked; else A, then B of a new marking. */
@@ -173,8 +174,8 @@ function useBankTool({name, view, edits, enabled, revision, heights, onNote}: Ba
         clear();
         const pins = bank.points.map(([px, pz, py]): Pin => [px, pz, py]);
         const token = requests.next();
-        setPoints(pins); say("Reading the banking…");
-        void mark(pins, token, {id: range.id, bank});
+        setPoints(pins); setStatus("Reading the banking…");
+        void requests.track(token, "Reading the banking…", mark(pins, token, {id: range.id, bank}));
         return;
       }
       const start = points.length === 2 ? [] : points;
@@ -182,7 +183,7 @@ function useBankTool({name, view, edits, enabled, revision, heights, onNote}: Ba
       const next: Pin[] = [...start, [x, z, y]];
       const token = requests.next();
       session.cancel(); setPoints(next); setWay(null); setBlockers([]); setStatus(null);
-      if (next.length === 2) { say("Marking the road…"); void mark(next, token); }
+      if (next.length === 2) { setStatus("Marking the road…"); void requests.track(token, "Marking the road…", mark(next, token)); }
     },
     setBanking: (value: number) => { if (Number.isFinite(value) && ready) { setBankingValue(clampBanking(value)); setArmed(true); } },
     setLimit: (value: number) => { if (Number.isFinite(value)) { setLimitValue(clampLimit(value)); if (banked) setArmed(true); } },
@@ -200,6 +201,7 @@ export type BankTool = ReturnType<typeof useBankTool>;
 export function useBank(args: BankArgs) {
   const bank = useBankTool(args);
   const controller: ToolController = {
+    progress: bank.reading,
     click: (p: Picked | null) => { if (p?.road) bank.click(p.road[0], p.road[1], p.position[1], p.position); },
     wheel: bank.wheel, takesWheel: true, toggleMode: bank.flip, clear: bank.clear,
     removable: !!bank.banked, remove: bank.remove,

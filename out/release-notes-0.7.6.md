@@ -1,0 +1,9 @@
+# Map2Lap 0.7.6
+
+## Track Editor
+
+- **Smooth Road responds sooner.** Ctrl + mouse wheel updates the displayed strength immediately. After a 200 ms pause, the Editor applies the last value in the sequence. The red and blue preview can update while the draft is still saving, and strength adjustments on the same marked stretch share one Undo step.
+- **Tool feedback stays visible while work is in progress.** A spinner shows when a tool is calculating, the draft is saving or the 3D view is updating. New hints replace the previous hint in the lower-right corner, so repeated inputs no longer stack messages over the track.
+- **Models keep their latest position and rotation.** Moving an Austrian town sign and immediately turning it could make it briefly snap back when the earlier move reached the screen. The Editor now keeps the newer pose. Placing another Library object also preserves the poses of models already in view.
+- **Autosave does less work on large drafts.** The Editor sends only changed draft sections and reuses unchanged entries in long model and placement lists. Each autosave stores the draft and its Undo/Redo history together. Existing drafts and their history carry over automatically.
+- **Local height edits update less scenery.** When smoothing a road, using the Elevation brush or undoing a height change, the Editor updates placed models and library trees whose ground height actually changed.

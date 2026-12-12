@@ -31,7 +31,10 @@ test("a late surface response is discarded after Escape", async ({page}) => {
   const at = await centre(scene(page));
   await page.mouse.click(at.x, at.y);
   await started;
+  const progress = page.locator("#edit-tool-toasts").getByRole("progressbar", {name: "Selecting surface…"});
+  await expect(progress).toBeVisible();
   await page.keyboard.press("Escape");
+  await expect(progress).toHaveCount(0);
   release();
   await expect(page.locator("#edit-surface")).toHaveCount(0);
   await expect(page.locator("#edit-surface-error")).toHaveCount(0);

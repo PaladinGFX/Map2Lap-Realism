@@ -163,6 +163,51 @@ export type HouseEdit = {id: string; roof?: string; roofColour?: string; facade?
 type Edits = Pick<EditState, "removed" | "objectSorts" | "heights" | "placed" | "copies" | "paints" | "models" | "surfaces" | "trees" | "houses" | "walls" | "kerbs" | "stitches" | "aiCorrections" | "aiMargins" | "aiLine" | "treeSpacing" | "carDensity">;
 const NONE: Edits = {removed: [], objectSorts: [], heights: [], placed: [], copies: [], paints: [], models: [], surfaces: [], trees: [], houses: [], walls: [], kerbs: [], stitches: [], aiCorrections: [], aiLine: null, aiMargins: [], treeSpacing: null, carDensity: null};
 
+const draftField: Record<keyof Edits, string> = {
+  removed: "deleted", objectSorts: "object_sorts", heights: "heights", placed: "placed", copies: "copies",
+  paints: "paints", models: "models", surfaces: "surfaces", trees: "trees", houses: "houses", walls: "walls",
+  kerbs: "kerbs", stitches: "stitches", aiCorrections: "aiCorrections", aiLine: "aiLine", aiMargins: "aiMargins",
+  treeSpacing: "tree_spacing", carDensity: "car_density",
+};
+
+type ListPart = {start: number; count: number} | {add: object[]};
+
+/** Describe the new order using runs of confirmed objects and newly created objects. Pure. */
+function listParts(current: object[], before: object[]) {
+  const positions = new Map(before.map((item, index) => [item, index]));
+  const parts: ListPart[] = [];
+  let reused = false;
+  for (const item of current) {
+    const index = positions.get(item), last = parts.at(-1);
+    if (index === undefined) {
+      if (last && "add" in last) last.add.push(item);
+      else parts.push({add: [item]});
+    } else {
+      reused = true;
+      if (last && "start" in last && last.start + last.count === index) last.count++;
+      else parts.push({start: index, count: 1});
+    }
+  }
+  return reused ? parts : null;
+}
+
+/** Draft sections since the last confirmed state. Without a baseline send the complete intended state. Pure. */
+function draftSections(edits: Edits, baseline: Edits | null, reuseLists: boolean) {
+  const sections: Record<string, unknown> = {}, lists: Record<string, ListPart[]> = {};
+  for (const key of Object.keys(draftField) as (keyof Edits)[]) {
+    if (baseline && edits[key] === baseline[key]) continue;
+    if (baseline && reuseLists && (key === "placed" || key === "models")) {
+      const current = edits[key], before = baseline[key];
+      if (before.length === current.length && current.every((item, i) => item === before[i])) continue;
+      const parts = listParts(current, before);
+      if (parts) { lists[key] = parts; continue; }
+    }
+    sections[draftField[key]] = edits[key] ?? null;
+  }
+  if (Object.keys(lists).length) sections.list_parts = lists;
+  return sections;
+}
+
 const same = (a: Iterable<string>, b: Iterable<string>) => {
   const x = new Set(a), y = new Set(b);
   return x.size === y.size && [...x].every(v => y.has(v));
@@ -249,6 +294,8 @@ export class TrackEdits {
   private base: string | null = null;       // the state of the file the server's list is of
   private bound: string | null = null;      // the state of the file the view shows
   private revision = 0;
+  private patchSupported = false;
+  private listPartsSupported = false;
   private onServer: Edits | null = this.now;    // what the server holds (null: to be sent whatever it says)
   private timer: ReturnType<typeof setTimeout> | undefined;
   private sending = false;
@@ -371,6 +418,8 @@ export class TrackEdits {
       const d = await r.json();
       if (asked !== this.asked) return;
       if (!r.ok) throw new Error(d.error ?? `${r.status}`);
+      this.patchSupported = d.edits_patch === true;
+      this.listPartsSupported = d.edits_list_parts === true;
       this.base = d.base;
       this.revision = d.revision;
       const edits = {removed: d.deleted as Removed[], objectSorts: (d.object_sorts ?? []) as string[],
@@ -631,6 +680,27 @@ export class TrackEdits {
     return this.now.placed.find(p => p.id === id);
   }
 
+  /** Capture the placements confirmed when a view read starts. A reply may update each object whose placement still matches. */
+  modelPoseFilter = () => {
+    const confirmed = this.onServer?.placed;
+    let compared: Placement[] | undefined;
+    const changed = new Set<string>();
+    return (instance: string) => {
+      const current = this.now.placed;
+      if (!confirmed || current === confirmed) return true;
+      if (current !== compared) {
+        compared = current;
+        changed.clear();
+        // Edits share untouched placement entries. Include removals so Undo or Reset can win over a pending read.
+        const retained = new Set(current);
+        const previous = new Set(confirmed);
+        for (const p of confirmed) if (!retained.has(p)) changed.add(p.id);
+        for (const p of current) if (!previous.has(p)) changed.add(p.id);
+      }
+      return !changed.has(instance + "#0");
+    };
+  };
+
   setSurfaces(surfaces: SurfaceCut[], stitches = this.now.stitches) {
     if (JSON.stringify(this.now.surfaces) !== JSON.stringify(surfaces) || JSON.stringify(this.now.stitches) !== JSON.stringify(stitches)) this.change({...this.edits(), surfaces, stitches});
   }
@@ -789,8 +859,11 @@ export class TrackEdits {
     this.previewedMeshes = new Set();
     const edits = this.edits(), number = ++this.sent, id = `${Date.now()}-${number}-${Math.random().toString(36).slice(2, 10)}`;
     const steps = this.history.change(this.past, this.future), past = [...this.past], future = [...this.future];
-    const body = JSON.stringify({base: this.bound, revision: this.revision, deleted: edits.removed,
-                                 object_sorts: edits.objectSorts, heights: edits.heights, placed: edits.placed, copies: edits.copies, paints: edits.paints, models: edits.models, surfaces: edits.surfaces, trees: edits.trees, houses: edits.houses, walls: edits.walls, kerbs: edits.kerbs, stitches: edits.stitches, aiCorrections: edits.aiCorrections, aiLine: edits.aiLine ?? null, aiMargins: edits.aiMargins, tree_spacing: edits.treeSpacing ?? null, car_density: edits.carDensity ?? null, id, unanswered: this.unanswered.map(u => u.id), history: steps.change});
+    // A lost reply can mean the server applied that request already. Send the complete desired state then,
+    // including sections restored by Undo while waiting for the reply.
+    const baseline = this.patchSupported && this.unanswered.length === 0 ? this.onServer : null;
+    const body = JSON.stringify({base: this.bound, revision: this.revision, id, patch: baseline ? true : undefined,
+      ...draftSections(edits, baseline, this.listPartsSupported), unanswered: this.unanswered.map(u => u.id), history: steps.change});
     this.unanswered = [...this.unanswered, {id, number}].slice(-MAX_UNANSWERED);
     this.sending = true;
     this.set({save: "saving"});
@@ -812,6 +885,7 @@ export class TrackEdits {
         return this.set({save: "stuck", error: r.status === 409 ? CHANGED_ELSEWHERE : (d.error ?? `${r.status}`)});
       }
       if (!r.ok) throw new Error(d.error ?? `${r.status}`);
+      if (!Number.isSafeInteger(d?.revision)) throw new Error("The draft save response was incomplete");
       this.answered = number;
       this.revision = d.revision;
       this.onServer = edits;

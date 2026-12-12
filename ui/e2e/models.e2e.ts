@@ -435,3 +435,46 @@ test("winter dusts the top of a selected hay stack and leaves a nearby stack cle
   await season.selectOption("summer");
   expect(await pixels()).toEqual(summer);
 });
+
+test("turning a just-moved town sign keeps its visible angle when the older position arrives", async ({page, backend}) => {
+  await backend.post("/__test/builtin-models", {settlements: [[0, 0, "town", "Kitzbühel"]]});
+  await openEditor(page);
+  await page.getByRole("button", {name: "Insert", exact: true}).click();
+  const library = page.getByRole("dialog", {name: "Asset library"});
+  await library.getByLabel("Search objects").fill("Ortstafel");
+  await library.getByRole("button", {name: /Austrian Town Sign/}).click();
+  await library.getByRole("button", {name: "Place on ground", exact: true}).click();
+  const canvas = scene(page);
+  await canvas.click({position: {x: 600, y: 400}});
+  await expect.poll(async () => (await (await page.request.get("/api/editor/alpha/index")).json()).models?.length).toBe(1);
+  await page.keyboard.press("Escape"); await saved(page);
+  const index = await (await page.request.get("/api/editor/alpha/index")).json();
+  const bounds = (await canvas.boundingBox())!, instance = index.models[0].id;
+  const face = project(index, bounds, new THREE.Vector3(0, 1.7, 0).applyMatrix4(new THREE.Matrix4().fromArray(index.model_matrices[instance])));
+  const from = {x: bounds.x + face.x, y: bounds.y + face.y};
+  await page.keyboard.press("t"); await page.mouse.click(from.x, from.y);
+  const turn = page.locator("#edit-move-set").getByLabel("Turn");
+  await expect(turn).toBeEnabled();
+
+  const ready = Promise.withResolvers<void>(), releaseRead = Promise.withResolvers<void>(), releaseSave = Promise.withResolvers<void>();
+  await page.route("**/api/editor/alpha/index", async route => {
+    const response = await route.fetch(); ready.resolve(); await releaseRead.promise; await route.fulfill({response});
+  }, {times: 1});
+  try {
+    await dragMouse(page, from, {x: from.x + 45, y: from.y});
+    await ready.promise;
+    await page.route("**/api/editor/alpha/edits", async route => { await releaseSave.promise; await route.continue(); }, {times: 1});
+    await canvas.dispatchEvent("wheel", {shiftKey: true, deltaY: -100});
+    await turn.fill("65");
+    await expect(turn).toHaveValue("65");
+    const turned = await picture(page);
+    const received = page.waitForResponse("**/api/editor/alpha/index");
+    releaseRead.resolve(); await (await received).finished();
+    expect((await picture(page)).equals(turned)).toBe(true);
+    releaseSave.resolve(); await saved(page);
+    expect((await picture(page)).equals(turned)).toBe(true);
+    const kept = await (await page.request.get("/api/editor/alpha/edits")).json();
+    expect(kept.placed[0].turn).toBe(65);
+    expect(Math.abs(kept.placed[0].x)).toBeGreaterThan(0.1);
+  } finally { releaseRead.resolve(); releaseSave.resolve(); }
+});

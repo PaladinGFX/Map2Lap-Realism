@@ -242,8 +242,9 @@ export class ModelDraw {
     }
   }
 
-  transforms(matrices: Record<string, number[]>) {
+  transforms(matrices: Record<string, number[]>, accept: (id: string) => boolean = () => true) {
     for (const [id, values] of Object.entries(matrices)) {
+      if (!accept(id)) continue;
       const native = this.native.get(id);
       if (native) { native.matrix.fromArray(values); this.onNativeTransform(id + "#0", native.matrix); continue; }
       const root = this.instances.get(id)?.root;
@@ -286,7 +287,7 @@ export class ModelDraw {
     return pending;
   }
 
-  async sync(bindings: Binding[], descriptions: Record<string, Asset>, matrices: Record<string, number[]>) {
+  async sync(bindings: Binding[], descriptions: Record<string, Asset>, matrices: Record<string, number[]>, accept: (id: string) => boolean = () => true) {
     const version = ++this.version, ids = new Set(bindings.map(b => b.asset));
     this.wanted = ids;
     let loaded: Map<string, Loaded>;
@@ -314,6 +315,7 @@ export class ModelDraw {
     for (const binding of bindings) {
       if (descriptions[binding.asset].native_tree) continue;
       let instance = this.instances.get(binding.id);
+      if (instance && !accept(binding.id)) continue;
       if (!instance) {
         const root = loaded.get(binding.asset)!.root.clone(true);
         root.matrixAutoUpdate = false;
@@ -337,6 +339,7 @@ export class ModelDraw {
     const native = new Map<string, {asset: string; matrix: THREE.Matrix4}>();
     for (const {id, asset} of bindings) if (descriptions[asset].native_tree) {
       const previous = this.native.get(id);
+      if (previous?.asset === asset && !accept(id)) { native.set(id, previous); continue; }
       const matrix = new THREE.Matrix4().fromArray(matrices[id]);
       if (previous?.asset === asset && previous.matrix.equals(matrix)) native.set(id, previous);
       else {

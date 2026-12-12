@@ -37,7 +37,7 @@ function useElevationTool({name, view, edits, enabled, speed, onNote}: Elevation
 /** Elevation (H) as a tool: its brush takes the wheel while its ring is set (the view gives it), Shift turns a stroke the other way. */
 export function useElevation(args: ElevationArgs) {
   const elevation = useElevationTool(args);
-  const controller: ToolController = {wheel: elevation.wheel, options: <ElevationOptions elevation={elevation} view={args.view} />};
+  const controller: ToolController = {progress: elevation.previewing ? "Previewing elevation…" : null, wheel: elevation.wheel, options: <ElevationOptions elevation={elevation} view={args.view} />};
   return {...elevation, controller};
 }
 

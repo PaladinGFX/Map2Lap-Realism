@@ -1,4 +1,5 @@
 """The Editor's changes on a built track: kept for one state of its kn5, written whole, only into the track's own folder."""
+from contextlib import closing
 import json
 import os
 import sys
@@ -415,6 +416,135 @@ class HistoryTest(Base):
     def save(self, deleted, **changed):
         now = self.load()
         return trackedits.save_telling(self.ac, self.name, {"base": now["base"], "revision": now["revision"], "deleted": deleted, "id": "x", **changed})
+
+    def test_patch_reuses_ordered_ranges_of_the_acknowledged_list(self):
+        poses = [{"id": item(k)["id"], "x": k + 1, "y": 2, "z": 0, "turn": 0, "scale": 1} for k in range(3)]
+        self.save([], placed=poses)
+        old = self.load()
+        self.assertTrue(old["edits_list_parts"])
+        body = {"patch": True, "base": old["base"], "revision": old["revision"], "id": "parts", "history": self.STEP,
+                "list_parts": {"placed": [{"start": 2, "count": 1}, {"add": [{**poses[0], "y": 7}]}, {"start": 1, "count": 1}],
+                               "models": []}}
+        answer = trackedits.save_telling(self.ac, self.name, body)
+        self.assertEqual(answer, trackedits.save_telling(self.ac, self.name, body))
+        self.assertEqual([poses[2], {**poses[0], "y": 7}, poses[1]], self.load()["placed"])
+        with self.assertRaises(trackedits.Conflict):
+            trackedits.save(self.ac, self.name, {**body, "id": "older", "unanswered": ["parts"]})
+
+    def test_list_references_can_only_reach_items_visible_in_the_confirmed_base(self):
+        self.save([], placed=[{"id": item(0)["id"], "x": 1, "y": 0, "z": 0, "turn": 0, "scale": 1}])
+        with open(self.file, encoding="utf-8") as file:
+            data = json.load(file)
+        with open(self.file, "w", encoding="utf-8") as file:
+            json.dump({**data, "base": None}, file)
+        old = self.load()
+        self.assertEqual([], old["placed"])
+        with self.assertRaises(trackedits.Invalid):
+            trackedits.save(self.ac, self.name, {"patch": True, "base": old["base"], "revision": old["revision"],
+                                                "id": "p", "history": self.STEP, "list_parts": {"placed": [{"start": 0, "count": 1}]}})
+
+    def test_invalid_list_parts_never_publish_the_other_fields(self):
+        self.save([], placed=[{"id": item(0)["id"], "x": 1, "y": 0, "z": 0, "turn": 0, "scale": 1}])
+        old = self.load()
+        kept = {"start": 0, "count": 1}
+        good = {"patch": True, "base": old["base"], "revision": old["revision"], "id": "parts", "history": self.STEP,
+                "object_sorts": ["bush"], "list_parts": {"placed": [kept]}}
+        malformed = [None, {"other": []}, {"placed": None}, {"placed": [None]}, {"placed": [{"add": 3}]},
+                     {"placed": [kept, kept]}, {"placed": [{**kept, "count": 2}]}, {"placed": [{**kept, "start": -1}]},
+                     {"placed": [{**kept, "start": False}]}, {"placed": [{**kept, "count": 0}]},
+                     {"placed": [{**kept, "add": []}]}, {"placed": [kept], "models": [{"add": ["invalid"]}]}]
+        for body in [{**good, "list_parts": value} for value in malformed] + [{**good, "patch": False}, {**good, "placed": []}]:
+            with self.subTest(body=body), self.assertRaises(trackedits.Invalid):
+                trackedits.save(self.ac, self.name, body)
+            self.assertEqual(old, self.load())
+
+    def test_patch_preserves_existing_lists_and_replays_its_last_answer(self):
+        self.save([item(0)], object_sorts=["bush"], history=self.STEP)
+        old = self.load()
+        self.assertTrue(old["edits_patch"])
+        same_history = {**self.STEP, "entries": {}}
+        body = {"patch": True, "base": old["base"], "revision": old["revision"], "id": "p1",
+                "object_sorts": [], "history": same_history}
+        answer = trackedits.save_telling(self.ac, self.name, body)
+        self.assertEqual(answer, trackedits.save_telling(self.ac, self.name, body))
+        self.assertEqual(answer["revision"], self.load()["revision"])
+        self.assertEqual(old["deleted"], self.load()["deleted"])
+        self.assertEqual([], self.load()["object_sorts"])
+        self.assertEqual(["e1"], trackedits.history(self.ac, self.name)["past"])
+        for wrong in ({**body, "deleted": []}, {**body, "id": "another", "unanswered": ["p1"]}):
+            with self.assertRaises(trackedits.Conflict):
+                trackedits.save_telling(self.ac, self.name, wrong)
+        self.assertEqual(old["deleted"], self.load()["deleted"])
+        self.save([], history={**same_history, "past": [], "future": ["e1"]})
+        self.assertEqual(["e1"], trackedits.history(self.ac, self.name)["future"])
+
+    def test_a_failed_patch_leaves_draft_and_undo_together(self):
+        self.save([item(0)], patch=True, history=self.STEP)
+        previous = self.load()
+        body = {"patch": True, "base": previous["base"], "revision": previous["revision"],
+                "id": "again", "deleted": [], "history": {**self.STEP, "past": [], "future": ["e1"]}}
+        with mock.patch.object(trackedits.trackview, "model_append", side_effect=OSError("cannot finish edit")), self.assertRaises(OSError):
+            trackedits.save_telling(self.ac, self.name, body)
+        self.assertEqual(previous, self.load())
+        self.assertEqual(["e1"], trackedits.history(self.ac, self.name)["past"])
+        self.assertEqual(previous["revision"] + 1, trackedits.save_telling(self.ac, self.name, body)["revision"])
+        trackedits.clear(self.name)
+        self.assertEqual(0, self.load()["revision"])
+        self.assertIsNone(trackedits.history(self.ac, self.name))
+
+    def test_a_history_handover_can_replace_steps_in_a_migrated_target(self):
+        self.save([], history=self.STEP)
+        write_track(self.ac, "copy")
+        copy = trackedits.load(self.ac, "copy")
+        trackedits.save(self.ac, "copy", {"base": copy["base"], "revision": 0, "id": "copy", "patch": True,
+                                         "deleted": [], "history": {"past": [], "future": [], "entries": {}, "items": {}}})
+        now = self.load()
+        trackedits.hand_history(self.ac, self.name, "copy", now["base"], now["revision"])
+        self.assertEqual(["e1"], trackedits.history(self.ac, "copy")["past"])
+
+    def test_patch_limit_counts_existing_fields_and_rolls_back_both_halves(self):
+        self.save([item(0)], patch=True, history=self.STEP)
+        old = self.load()
+        with mock.patch.object(trackedits, "MAX_BYTES", 100), self.assertRaises(trackedits.Invalid):
+            trackedits.save(self.ac, self.name, {"base": old["base"], "revision": old["revision"],
+                                                "patch": True, "id": "small-request", "object_sorts": ["bush"],
+                                                "history": {**self.STEP, "past": [], "future": ["e1"]}})
+        self.assertEqual(old, self.load())
+        self.assertEqual(["e1"], trackedits.history(self.ac, self.name)["past"])
+
+    def test_patch_reuses_validated_model_list_until_the_store_changes(self):
+        self.save([], patch=True, history=self.STEP)
+        old = self.load()
+        with mock.patch.object(trackedits.trackmodels, "problems", side_effect=AssertionError("unchanged model list")):
+            trackedits.save(self.ac, self.name, {"patch": True, "base": old["base"], "revision": old["revision"],
+                                                "id": "sort", "object_sorts": ["bush"], "history": self.STEP})
+            self.assertEqual(["bush"], self.load()["object_sorts"])
+
+    def test_lost_patch_acknowledgement_accepts_legacy_full_recovery(self):
+        old = self.load()
+        trackedits.save(self.ac, self.name, {"patch": True, "base": old["base"], "revision": 0, "id": "p1",
+                                            "deleted": [item(0)], "history": self.STEP})
+        self.assertEqual(2, trackedits.save(self.ac, self.name, {"base": old["base"], "revision": 0, "id": "p2",
+                                                                "deleted": [], "history": self.STEP, "unanswered": ["p1"]}))
+        self.assertEqual([], self.load()["deleted"])
+        self.assertEqual(["e1"], trackedits.history(self.ac, self.name)["past"])
+
+    def test_migration_writes_complete_history_and_later_patch_skips_known_contents(self):
+        import sqlite3
+        self.save([], history=self.STEP)
+        old = self.load()
+        def patch(revision, id_, sorts):
+            return trackedits.save(self.ac, self.name, {"patch": True, "base": old["base"], "revision": revision, "id": id_,
+                                                        "object_sorts": sorts, "history": {**self.STEP, "entries": {}}})
+        revision = patch(old["revision"], "migrate", ["tree"])
+        self.assertFalse(os.path.exists(self.file))
+        # Abort any write to the existing Undo step or to unchanged deleted entries.
+        with closing(sqlite3.connect(trackedits.draftstore.database(self.file))) as db, db:
+            db.execute("CREATE TRIGGER keep_step BEFORE INSERT ON entries BEGIN SELECT RAISE(FAIL,'rewrote step'); END")
+            db.execute("CREATE TRIGGER keep_deleted BEFORE INSERT ON draft WHEN NEW.key='deleted' "
+                       "BEGIN SELECT RAISE(FAIL,'rewrote deleted'); END")
+        self.assertEqual(revision + 1, patch(revision, "edit", []))
+        self.assertEqual(["e1"], trackedits.history(self.ac, self.name)["past"])
 
     def test_compact_open_shares_only_identical_saved_lists_and_preserves_full_response(self):
         data = {"base": "b", "revision": 2, "models": [{"id": "same"}], "placed": [{"turn": 1}],

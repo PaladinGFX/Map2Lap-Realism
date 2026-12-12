@@ -32,6 +32,9 @@ hook handles its own view marks but does not register another global click, pick
 - Late answers: `Latest` (`tools/latest.ts`) numbers a tool's requests, and `clear()` drops them. Check the token after
   each awaited step before changing the draft, selection or status; a kerb or stitch answered after Esc or a tool change
   therefore adds nothing.
+- Tool feedback appears at the lower right of the view. A new hint or result replaces the previous message for three seconds.
+  A separate spinner follows pending tool work, draft saving and updates to visible geometry. A controller can supply a
+  specific `progress` message. Use `Latest.track` for replaceable requests so a late reply cannot dismiss the current one.
 - Draft changes: `state/serverEdit.ts` keeps the changes before, asks the server against the kept draft, puts the answer and
   keeps it, all in one `TrackEdits` turn. `unkept` means the change was put, but saving it failed, so the draft may still
   hold it. Walls, tree spacing and car density use it. So does `tools/heightOperation.ts`, the replaceable height operation of
@@ -235,7 +238,8 @@ Dragging samples terrain at each pivot and preserves its clearance, without tilt
 the old-to-new terrain deformation because Save applies height edits afterwards. Outside loaded terrain the height stays.
 Wheel travel is proportional for Raise, Turn and Size. A normal notch corresponds to 10 cm, 5° or a size factor of 1.05.
 The browser places loaded rigid objects and their children immediately. After a wheel pause the draft records the pose.
-Its acknowledgement keeps the displayed geometry. Placements involving terrain edits, linked wires or incomplete geometry
+When model transforms arrive, the Editor compares each object’s current placement with the draft confirmed when the read started.
+A newer local placement keeps its visible pose through an older reply. Appending another instance preserves poses already on screen. Placements involving terrain edits, linked wires or incomplete geometry
 reconcile with the server. Pending drags keep their preview until canonical data arrives; failure restores the retained meshes.
 
 Copy (C) freezes a template; each click places another instance until Esc. Once ready, the original is deselected, so X
@@ -362,8 +366,10 @@ transition. Once the points are marked, red shows where the current surface is a
 would lower it), blue where it is below (smoothing would raise it). The coloured masks come from a read-only 100% solve,
 clipped to the selected road ground and its own deck faces; they do not write a draft change. Their opacity follows the
 relative height difference within the marked region.
-After each saved height edit, the colours are recalculated from the current road surface; an already smoothed stretch
-returns to green where no further correction is needed.
+Ctrl + wheel updates the displayed strength immediately. The calculation uses the last setting after a 200 ms pause between wheel events.
+A strength adjustment returns the masks for its resulting geometry with the height change. The Editor can show them
+while that change is saving. Undo, a refused draft or a different road range restores the preview for the road it shows.
+An already smoothed stretch returns to green where no further correction is needed.
 Across the road, smoothing keeps the slant the road was built with plus the draft's bankings (Bank road,
 `trackedits.banked`); a tilt left by a brush or another height edit is smoothed away.
 

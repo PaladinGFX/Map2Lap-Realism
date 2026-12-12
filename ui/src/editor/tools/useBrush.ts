@@ -29,6 +29,7 @@ export function useBrush({view, edits, url, enabled, colour, turnedColour, body,
   body: (turned: boolean) => object;
   onNote: (text: string | null) => void;
 }) {
+  const [previewing, setPreviewing] = useState(false);
   const [radius, setRadius] = useState(FIRST_RADIUS);
   const [soft, setSoft] = useState(FIRST_SOFT);
 
@@ -41,6 +42,7 @@ export function useBrush({view, edits, url, enabled, colour, turnedColour, body,
 
   /** A stroke made, as the server makes it into a height change with all of it looked at, loaded in the view or not. */
   const stroked = useEffectEvent((samples: Sample[], turned: boolean) => {
+    setPreviewing(false);
     const sent = strokeBody(samples, turned);
     void edits.inTurn(async () => {
       const r = await post<{height: HeightChange; standing: number}>(url, sent);
@@ -56,6 +58,7 @@ export function useBrush({view, edits, url, enabled, colour, turnedColour, body,
 
   /** A stroke under way, as far as it has come: what it changes, or why it can't be; null: no answer this time. */
   const askPreview = useEffectEvent(async (samples: Sample[], turned: boolean) => {
+    setPreviewing(true);
     const r = await fetch(`${url}/preview`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(strokeBody(samples, turned))}).catch(() => null);
     if (!r) return null;
     if (r.ok) return r.arrayBuffer().catch(() => null);
@@ -65,9 +68,13 @@ export function useBrush({view, edits, url, enabled, colour, turnedColour, body,
   const refused = useEffectEvent((why: string) => onNote(`Not changed: ${why}`));
 
   useEffect(() => {
-    view.brush.setStroke((samples, turned) => stroked(samples, turned), (samples, turned) => askPreview(samples, turned), why => refused(why));
-    return () => view.brush.setStroke(() => {}, () => Promise.resolve(null), () => {});
-  }, [view]);
+    if (!enabled) return;
+    view.brush.setStroke((samples, turned) => stroked(samples, turned), (samples, turned) => askPreview(samples, turned), why => refused(why), () => setPreviewing(false));
+    return () => {
+      view.brush.cancelStroke();
+      view.brush.setStroke(() => {}, () => Promise.resolve(null), () => {});
+    };
+  }, [view, enabled]);
 
-  return {radius, soft, setRadius, setSoft};
+  return {radius, soft, setRadius, setSoft, previewing};
 }

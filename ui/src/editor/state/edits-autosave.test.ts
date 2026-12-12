@@ -219,3 +219,57 @@ test("a local transform during Undo still reconciles the mesh that Undo changed"
   expect(answers).toEqual([new Set([3]), null, null]);
   edits.stop();
 });
+
+test("a confirmed revision sends only changed sections; Undo after a lost reply sends the complete intended draft", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const edits = new TrackEdits("t", async (_url, options) => {
+    if (!options) return json({base: "b", revision: 3, edits_patch: true, deleted: []});
+    bodies.push(JSON.parse(String(options.body)));
+    if (bodies.length === 2) throw Error("lost reply");
+    return json({revision: bodies.length + 3});
+  });
+  edits.bind("b");
+  await edits.start();
+  edits.remove([tree(1)]);
+  edits.saveNow(); await settle();
+  expect(bodies[0]).toMatchObject({patch: true, deleted: [tree(1)], revision: 3});
+  expect(bodies[0]).not.toHaveProperty("models");
+  edits.remove([tree(2)]);
+  edits.saveNow(); await settle();
+  edits.undo();
+  edits.saveNow(); await settle();
+  expect(bodies[2]).not.toHaveProperty("patch");
+  expect(bodies[2]).toMatchObject({deleted: [tree(1)], models: [], unanswered: [bodies[1].id]});
+  expect(edits.state().save).toBe("saved");
+});
+
+test("an interrupted success response cannot confirm a patch or lose a subsequent Undo", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const edits = new TrackEdits("t", async (_url, options) => {
+    if (!options) return json({base: "b", revision: 3, edits_patch: true, deleted: []});
+    bodies.push(JSON.parse(String(options.body)));
+    return bodies.length === 1 ? new Response('{"revision":') : json({revision: 5});
+  });
+  edits.bind("b"); await edits.start();
+  edits.remove([tree(1)]); edits.saveNow(); await settle();
+  expect(edits.state().save).toBe("failed");
+  edits.undo(); edits.saveNow(); await settle();
+  expect(bodies[1]).toMatchObject({revision: 3, deleted: [], unanswered: [bodies[0].id]});
+  expect(edits.state().save).toBe("saved");
+});
+
+test("moving an object to the end of a large placement list sends its new pose and the retained range", async () => {
+  const poses = Array.from({length: 50}, (_, i) => ({id: "model#" + i, x: i, y: 1, z: 0, scale: 1, turn: 0}));
+  const bodies: Record<string, unknown>[] = [];
+  const edits = new TrackEdits("t", async (_u, options) => {
+    if (!options) return json({base: "b", revision: 1, deleted: [], edits_patch: true, edits_list_parts: true, placed: poses});
+    bodies.push(JSON.parse(String(options.body))); return json({revision: 1 + bodies.length});
+  });
+  edits.bind("b"); await edits.start();
+  const moved = {...poses[0], turn: 5};
+  edits.place([moved]); edits.saveNow(); await settle();
+  expect(bodies[0]).not.toHaveProperty("placed");
+  expect(bodies[0].list_parts).toEqual({placed: [{start: 1, count: 49}, {add: [moved]}]});
+  edits.undo(); edits.saveNow(); await settle();
+  expect(bodies[1].list_parts).toEqual({placed: [{add: [poses[0]]}, {start: 0, count: 49}]});
+});

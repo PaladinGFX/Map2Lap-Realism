@@ -43,23 +43,52 @@ test("marking starts at zero, shows the road mask and Escape leaves the ground u
   await expect.poll(async () => (await picture(page)).equals(before)).toBe(true);
 });
 
-test("the signed preview follows the road after smoothing without marking it again", async ({page, backend}) => {
+test("the signed preview updates before the draft is saved and matches the confirmed road", async ({page, backend}) => {
   const {a, b} = await onHill(page, backend);
-  const previews: {replace?: string; difference?: {above?: {tiles?: {mask: string}[]}}}[] = [];
-  page.on("response", response => {
-    if (response.url().endsWith("/band/way") && response.request().postDataJSON()?.preview === true)
-      void response.json().then(body => previews.push({...body, replace: response.request().postDataJSON()?.replace})).catch(() => {});
+  const ways: Record<string, unknown>[] = [];
+  page.on("request", r => {
+    if (r.url().endsWith("/band/way") && r.postDataJSON()?.preview) ways.push(r.postDataJSON());
   });
   await mark(page, a, b);
-  await expect.poll(() => previews.length).toBe(1);
-  const before = previews[0].difference?.above?.tiles?.[0]?.mask;
-  expect(before).toBeTruthy();
-  await strength(page).fill("100");
-  await expect(page.locator("#edit-heights")).toHaveText("1 height change");
-  await saved(page);
-  await expect.poll(() => previews.length).toBeGreaterThan(1);
-  expect(previews.at(-1)?.replace).toBeUndefined();
-  expect(previews.at(-1)?.difference?.above?.tiles?.[0]?.mask).not.toBe(before);
+  const initial = await picture(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/alpha/edits", async route => {
+    if (route.request().method() === "PUT") await gate;
+    await route.continue();
+  });
+  const reply = page.waitForResponse(r => r.url().endsWith("/band"));
+  try {
+    await strength(page).fill("100");
+    const proposal = await (await reply).json();
+    expect(proposal.difference?.above.tiles).toBeDefined();
+    await expect.poll(async () => (await picture(page)).equals(initial)).toBe(false);
+    expect(await heights(page)).toEqual([]);
+    release(); await saved(page);
+    const confirmed = await page.request.post("/api/editor/alpha/band/way", {data: ways[0]});
+    expect((await confirmed.json()).difference).toEqual(proposal.difference);
+    expect(ways).toHaveLength(1);
+  } finally { release(); }
+});
+
+test("a refused smoothing draft drops the proposed colours", async ({page, backend}) => {
+  const {a, b} = await onHill(page, backend); await mark(page, a, b);
+  const initial = await picture(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/alpha/edits", async route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    await gate;
+    await route.fulfill({status: 400, json: {error: "Road edit refused"}});
+  });
+  try {
+    await strength(page).fill("80");
+    await expect.poll(async () => (await picture(page)).equals(initial)).toBe(false);
+    release();
+    await expect(page.locator("#edit-heights")).toHaveCount(0);
+    await expect.poll(async () => (await picture(page)).equals(initial)).toBe(true);
+    expect(await heights(page)).toEqual([]);
+  } finally { release(); }
 });
 
 test("strength applies automatically, zero restores this step, Escape keeps it and Undo restores the original", async ({page, backend}) => {
@@ -247,6 +276,37 @@ test("Ctrl and Ctrl+Alt wheel change strength and terrain transition", async ({p
   await expect(transition(page)).toHaveValue("5");
   await page.keyboard.down("Control"); await page.mouse.wheel(0, -100); await page.keyboard.up("Control");
   await expect(strength(page)).toHaveValue("5");
+});
+
+test("wheel notches share one smoothing request and one working indicator until it finishes", async ({page, backend}) => {
+  const {a, b} = await onHill(page, backend); await mark(page, a, b);
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  const asked: number[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/alpha/band", async route => {
+    asked.push(route.request().postDataJSON().strength);
+    await gate; await route.continue();
+  });
+  const wheel = () => scene(page).dispatchEvent("wheel", {ctrlKey: true, deltaY: -100, bubbles: true});
+  const spinner = page.locator("#edit-tool-toasts").getByRole("progressbar");
+  try {
+    await wheel(); await page.clock.runFor(120);
+    await wheel(); await page.clock.runFor(120);
+    await wheel(); await expect(strength(page)).toHaveValue("15");
+    await page.clock.runFor(120);
+    expect(asked).toEqual([]);
+    await page.clock.runFor(120);
+    await expect.poll(() => asked).toEqual([0.15]);
+    await page.clock.runFor(4000);
+    await expect(spinner).toBeVisible();
+    await expect(page.locator("#edit-tool-toasts p")).toHaveCount(1);
+    release();
+    await page.clock.resume();
+    await saved(page);
+    await expect(spinner).toHaveCount(0);
+  } finally { release(); }
 });
 
 for (const structure of ["bridge", "tunnel"]) test(`smoothing across a short ${structure} retains scoped changes through Undo, Redo, Save and reload`, async ({page, backend}) => {

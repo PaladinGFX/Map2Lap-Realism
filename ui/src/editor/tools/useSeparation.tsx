@@ -35,7 +35,8 @@ function useSeparationTool({name, view, edits, enabled, revision, onNote}: Separ
   const [ready, setReady] = useState(false);
   const [armed, setArmed] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  const [requests] = useState(() => new Latest());     // (a road marked or measured after Mark again, a pin moved or Esc is dropped)
+  const [reading, setReading] = useState<string | null>(null);
+  const [requests] = useState(() => new Latest(setReading));     // (a road marked or measured after Mark again, a pin moved or Esc is dropped)
   const clear = () => {
     requests.drop();
     session.clear(); setPoints([]); setKind(null); setSelectedSide("upper"); setCrossings([]); setBlockers([]); setReady(false);
@@ -124,7 +125,7 @@ function useSeparationTool({name, view, edits, enabled, revision, onNote}: Separ
       const token = requests.next();
       const next = points.map((p, i): Pin => i === k ? [x, z, view.heightOfGround(x, z)] : p);
       setPoints(next); setReady(false); setCrossings([]); setBlockers([]); setStatus(next.length === 2 ? "Marking the road…" : null);
-      if (next.length === 2) void measure(next, token, kind ?? "road");
+      if (next.length === 2) void requests.track(token, "Marking the road…", measure(next, token, kind ?? "road"));
     }, k => { requests.drop(); session.cancel(); setPoints(points.filter((_p, i) => i !== k)); setReady(false); setCrossings([]); setBlockers([]); setStatus(null); });
     return () => view.setPinned(() => {}, () => {});
   }, [enabled, points, kind, view, session, requests, measure]);
@@ -133,7 +134,7 @@ function useSeparationTool({name, view, edits, enabled, revision, onNote}: Separ
     if (!enabled || !ready || !armed || points.length !== 2 || !kind || session.isCurrent(points, gap, kind, grade)) return;
     const timer = setTimeout(() => {
       const waiting = kind === "rail" ? "Calculating crossing…" : "Bending road…";
-      setStatus(waiting); onNote(waiting);
+      setStatus(waiting);
       void session.apply(points, gap, kind, grade, minGap).then(result => {
         if (result === "undone") clear();
         else if (result === "applied") { const note = kind === "rail" ? "Crossing adjusted. Save to write the track." : "Road height adjusted. Save to write the track."; setStatus(note); onNote(note); }
@@ -147,14 +148,14 @@ function useSeparationTool({name, view, edits, enabled, revision, onNote}: Separ
 
   useEffect(() => () => { session.clear(); view.drawPins([]); view.drawCrossings([]); view.drawBlockers([]);
     void view.setRoadRegion(null); void view.setLowerRoadRegion(null); }, [session, view]);
-  return {points, crossings, gap, minGap, grade, kind, selectedSide, status, clear,
+  return {reading, points, crossings, gap, minGap, grade, kind, selectedSide, status, clear,
     click: (x: number, z: number, y: number, selected: BridgeKind = "road") => {
       if (points.length === 2) { onNote("A and B are set. Use Mark again to start another road stretch."); return; }
       if (kind && kind !== selected) { setStatus("Mark A and B on the same road or railway line"); return; }
       const next: Pin[] = [...points, [x, z, y]];
       const token = requests.next();
       session.cancel(); setKind(selected); setPoints(next); setReady(false); setCrossings([]); setBlockers([]); setStatus(null);
-      if (next.length === 2) { const note = selected === "rail" ? "Measuring the crossing…" : "Marking the road…"; setStatus(note); onNote(note); void measure(next, token, selected); }
+      if (next.length === 2) { const note = selected === "rail" ? "Measuring the crossing…" : "Marking the road…"; setStatus(note); void requests.track(token, note, measure(next, token, selected)); }
     },
     setGap: (value: number) => {
       if (Number.isFinite(value) && ready) {
@@ -180,6 +181,7 @@ export type SeparationTool = ReturnType<typeof useSeparationTool>;
 export function useSeparation(args: SeparationArgs) {
   const separation = useSeparationTool(args);
   const controller: ToolController = {
+    progress: separation.reading,
     click: (p: Picked | null) => {
       if (p?.road) separation.click(p.road[0], p.road[1], p.position[1]);
       else if (p?.inspection?.hovered.object && RAIL_BRIDGE.test(p.inspection.hovered.object)) separation.click(p.position[0], p.position[2], p.position[1], "rail");

@@ -3,12 +3,13 @@ import {surfaceName, type SurfacePoint, type SurfaceSelection} from "../scene/su
 import type {TrackView} from "../scene/view";
 
 /** Inspect one clicked painted surface: its materials' names. Selection never changes the draft; unmounting cancels the request and highlight. */
-export function SurfaceInfo({name, surfaces, view, onSelected}: {name: string; surfaces: SurfacePoint[]; view: TrackView;
-  onSelected?: (selection: SurfaceSelection | null) => void}) {
+export function SurfaceInfo({name, surfaces, view, onSelected, onBusy}: {name: string; surfaces: SurfacePoint[]; view: TrackView;
+  onSelected?: (selection: SurfaceSelection | null) => void; onBusy?: (busy: boolean) => void}) {
   const [selected, setSelected] = useState<SurfaceSelection | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
+    onBusy?.(true);
     void (async () => {
       try {
         const ground = surfaces.filter(s => s.face === undefined);
@@ -38,10 +39,12 @@ export function SurfaceInfo({name, surfaces, view, onSelected}: {name: string; s
           setSelected(null); onSelected?.(null);
           setError(e instanceof Error ? e.message : "Could not select this ground");
         }
+      } finally {
+        if (!controller.signal.aborted) onBusy?.(false);
       }
     })();
-    return () => { controller.abort(); void view.setSurface(null); onSelected?.(null); };
-  }, [name, surfaces, view, onSelected]);
+    return () => { controller.abort(); onBusy?.(false); void view.setSurface(null); onSelected?.(null); };
+  }, [name, surfaces, view, onSelected, onBusy]);
   if (error) return <p id="edit-surface-error" className="small muted">{error}</p>;
   if (!selected) return <p className="small muted">Selecting ground…</p>;
   return <><strong id="edit-surface">{(selected.materials ?? [selected.material]).map(surfaceName).join(", ")}</strong>

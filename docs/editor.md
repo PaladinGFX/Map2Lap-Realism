@@ -102,16 +102,19 @@ resource arrivals share at most ten redraws per second; camera/tool changes draw
 | Data | Meaning |
 |---|---|
 | `data/map2lap_objects.json` | Object triangle ownership/parents and the separate TreeFX section |
-| `out/edits/<track>.json` | Whole draft bound to one served source revision (`app/trackedits.py`) |
-| `out/edits/<track>.history.json` | Its Undo/Redo steps, bound to that draft revision and source (`app/trackhistory.py`) |
+| `out/edits/<track>.sqlite3` | Draft sections and Undo/Redo contents for one source. Each autosave commits one revision in a transaction (`app/draftstore.py`). |
+| `out/edits/<track>.json`, `<track>.history.json` | Existing JSON drafts and history are read until the first patch migrates them together. |
 | `out/sources/<name>_<state>` | Retained pre-Save KN5/object list (`app/tracksource.py`), shared by saved copies |
 | `data/map2lap.json`, `edits` | Recipe identifying source, applied operations and written KN5 |
 | `data/map2lap_editor`, `data/map2lap_paints`, `data/map2lap_models` | Portable build facts and applied asset inputs |
 
-Changes autosave the draft; writes are refused if another tab/build changed its base. Preview deletion shrinks triangles
-without renumbering others. Undo/Redo (100 steps, at most 10 MB, the oldest go first) is kept beside the draft: each save
-sends the steps' order and only steps and objects the server lacks, written just before the draft, so a cut between the
-two files leaves the steps unread, never the draft wrong. On opening, the Editor receives the current draft or the valid saved recipe. Equal saved and current model or
+The browser sends the draft sections changed since its last confirmed revision. For models and placements it can reference
+unchanged runs in the confirmed list and send only new or modified items. A patch must match the source and draft revision.
+An unanswered request can already have reached disk, so recovery sends the complete intended state with the outstanding request IDs.
+Deletion previews shrink triangles without renumbering others. Undo/Redo retains up to 100 steps and a 10 MB content budget,
+keeping the newest step even when it exceeds the budget. The browser sends the step order and any missing steps or items.
+Draft fields, changed history entries and their shared contents are committed together.
+On opening, the Editor receives the current draft or the valid saved recipe. Equal saved and current model or
 placement lists travel once. A separate request loads Undo and Redo for that source and draft revision after the first
 scene part appears. The Editor applies the draft to the view immediately and enables changes once its history is ready.
 Save status reuses the comparison while the recipe and edit lists stay the same. Successfully replacing the installed KN5 on rebuild clears its draft and Undo/Redo history.

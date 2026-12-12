@@ -68,8 +68,8 @@ def changed(ac, name, scan, before, after):
         if meta.get("native_tree"):
             removed.append(id_ + "#0")
     previous, poses = ({p["id"]: p for p in d["placed"]} for d in (before, after))
-    heights_changed = before["heights"] != after["heights"]
-    affected = [m for id_, m in native.items() if heights_changed or m != old.get(id_)
+    height_changes = trackmodels.anchors_at_changed_height(list(native.values()), poses, before["heights"], after["heights"])
+    affected = [m for id_, m in native.items() if id_ in height_changes or m != old.get(id_)
                 or poses.get(id_ + "#0") != previous.get(id_ + "#0")]
     if not affected and not removed:
         return None

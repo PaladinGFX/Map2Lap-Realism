@@ -81,6 +81,7 @@ export type StitchTool = ReturnType<typeof useStitchTool>;
 export function useStitch(args: StitchArgs) {
   const stitch = useStitchTool(args);
   const controller: ToolController = {
+    progress: stitch.busy ? "Reading the road between A and B…" : null,
     click: (p: Picked | null) => { if (p?.road) stitch.click(p.position[0], p.position[2], p.position[1]); },
     wheel: stitch.wheel, takesWheel: true, clear: stitch.clear,
     options: <StitchOptions stitch={stitch} view={args.view} />,

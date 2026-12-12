@@ -4,6 +4,7 @@ import {ModelPreview} from "../library/ModelPreview";
 import frame from "../library/ImportDialog.module.css";
 import type {HouseEdit, TrackEdits} from "../state/edits";
 import styles from "./HouseDialog.module.css";
+import {ToolProgress} from "./ToolToasts";
 
 const fields = [["roof", "Roof shape"], ["roofColour", "Roof colour"], ["facade", "Facade material"],
   ["facadeColour", "Facade colour"], ["windows", "Windows"], ["door", "Door"]] as const;
@@ -29,6 +30,7 @@ export function HouseDialog({name, initial, edits, close}: {name: string; initia
     void load().catch(e => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [name, edits, house]);
+  const progress = applying ? "Applying house changes…" : house !== preview?.house ? "Loading preview…" : null;
   const changed = fields.some(([key]) => (initial[key] ?? "") !== (house[key] ?? ""));
   async function apply() {
     setApplying(true);
@@ -59,7 +61,7 @@ export function HouseDialog({name, initial, edits, close}: {name: string; initia
             </select>
           </label>;
         })}
-        {error ? <p role="alert" className={frame.error}>{error}</p> : house !== preview?.house && <p role="status" className={frame.note}>Loading preview…</p>}
+        {error ? <p role="alert" className={frame.error}>{error}</p> : progress && <p role="status" className={frame.note}><ToolProgress label={progress} /></p>}
         </div>
       </div>
       <div className={frame.buttons}><button type="button" disabled={applying} onClick={close}>Cancel</button>

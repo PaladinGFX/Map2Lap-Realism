@@ -10,6 +10,8 @@ import {globalKey, toolDef, type GlobalKey, type SelectionRule, type Tool} from 
 /** What a tool takes while it is on; anything left out goes to the camera or to the shared selection. Called with the newest
     render's values (the host reads it through effect events), so a tool may return a new object each render. */
 export interface ToolController {
+  /** Work the active tool is waiting for, including read-only previews. */
+  progress?: string | null;
   /** A left click in the view (after the pick), null for sky: points on a road, a kerb, a stitch. */
   click?(p: Picked | null, shift: boolean, switchTool: (next:Tool) => void): void;
   /** A notch of the wheel with Shift, Ctrl, Alt or Ctrl+Alt held: the view gives it while takesWheel or a brush is set. */
@@ -155,5 +157,5 @@ export function useToolHost({view, tool, setTool, editable, picked, deletable, c
     };
   }, [alt, shift, visible]);
 
-  return {switchTool, options: active?.options ?? null};
+  return {switchTool, options: active?.options ?? null, toolProgress: active?.progress};
 }

@@ -83,11 +83,13 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
   const [copyTake, setCopyTake] = useState(0);
   const [note, setNoteState] = useState<string | null>(null);
   const {shown, show} = useToolToasts();
-  /** A tool's note: kept for the Inspector's notes, and each one shown as a toast at the view's bottom right (ToolToasts). */
+  /** A tool's note: kept for the Inspector's notes, and the latest one shown as a toast at the view's bottom right (ToolToasts). */
   const setNote = useCallback((text: string | null) => {
     setNoteState(text);
     if (text) show(text);
   }, [show]);
+  const [surfaceBusy, setSurfaceBusy] = useState(false);
+  const [refreshes, setRefreshes] = useState(0);
   const [viewFailed, setViewFailed] = useState<string | null>(null);
   const [copyFailed, setCopyFailed] = useState<string | null>(null);
   const [groupFailed, setGroupFailed] = useState<string | null>(null);
@@ -193,11 +195,19 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
   useEffect(() => { view.objects.setRemovedSurfaces(state.surfaces); }, [view, state.surfaces]);
 
   useEffect(() => {
-    edits.setOnMeshes((meshes, _revision, more, trees, previewed, appended) => view.refreshMeshes(meshes, more, trees, previewed, appended));
+    view.setModelPoseFilter(edits.modelPoseFilter);
+    edits.setOnMeshes((meshes, _revision, more, trees, previewed, appended) => {
+      const updated = view.refreshMeshes(meshes, more, trees, previewed, appended);
+      if (updated) {
+        setRefreshes(n => n + 1);
+        void updated.catch(error => setViewFailed(String(error.message ?? error))).finally(() => setRefreshes(n => n - 1));
+      }
+    });
     edits.setOnTextures((textures, paints) => view.textures.refreshPaints(textures, paints));
     view.setViewFailed(setViewFailed);
     view.textures.setChanged(() => setTextureRevision(value => value + 1));
     return () => {
+      view.setModelPoseFilter(undefined);
       edits.setOnMeshes(() => {});
       edits.setOnTextures(() => {});
       view.setViewFailed(() => {});
@@ -292,8 +302,10 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
     else if (action === "save") void saving.save();
     else takeUp(action.tool);
   };
-  const {switchTool, options} = useToolHost({view, tool, setTool, editable, picked, deletable: selection.deletable(inspectorKerb), controllers,
+  const {switchTool, options, toolProgress} = useToolHost({view, tool, setTool, editable, picked, deletable: selection.deletable(inspectorKerb), controllers,
     onPick: selection.take, onGlobal, visible, paused: saving.asking || !!houseId});
+  const progress = toolProgress ?? selection.reading ?? (surfaceBusy ? "Selecting surface…" : state.inTurn ? "Applying editor changes…" :
+    state.save === "saving" || state.save === "waiting" ? "Saving draft…" : refreshes ? "Updating the track view…" : null);
 
   // (what goes wrong outside any window, and Saving: a toast at the top centre while the Editor's tab is open, with its way out;
   // ×'d, it stays away until its text changes)
@@ -347,14 +359,14 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
           picked={(working("smooth") && !picked?.id) || (tool === "select" && picked?.surface) ? null : picked} sort={sort}
           markedName={marked.length ? marked.map(g => sortName(g.sort)).join(", ") : null}
         />}
-        marked={marked} view={view} state={state} onSurface={selection.onSurface} buildOptions={buildOptions}
+        marked={marked} view={view} state={state} onSurface={selection.onSurface} onSurfaceBusy={setSurfaceBusy} buildOptions={buildOptions}
         onMaterialOpen={() => setMaterialOpen(true)} restyling={editable ? painting : null} textureRevision={textureRevision}
         transform={editable && <>{wallIds.length > 0 && <WallFields rise={wallSettings?.rise ?? 0} textured={!!wallSettings?.material} busy={walls.busy} error={walls.error}
           onHeight={rise => walls.change(wallIds, {rise})} onTexture={() => { setMenu(null); setLibraryTab("textures"); }}
           onOriginal={() => walls.change(wallIds, {material: null})} onReset={() => walls.change(wallIds, {reset: true})} />}<TransformFields move={move} /></>} />, inspectorHost)}
       {options}
       <Help tool={shownTool} />
-      <ToolToasts shown={shown} />
+      <ToolToasts shown={shown} progress={progress} />
       {menu && (
         <ViewMenu at={menu} object={!!picked?.id} mark={editable ? markLabel : null} canDelete={removable.length > 0 && editable} onClose={closeMenu}
                   onReplace={run.replace} onEdit={editPicked} onMove={run.move} onDuplicate={run.copy}

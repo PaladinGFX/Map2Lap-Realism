@@ -1,7 +1,12 @@
-/* The tools' notes over the view, at its bottom right: newest at the bottom, each fading in */
+/* Tool feedback above the current operation, anchored inside the viewport. */
 .stack { position: absolute; right: 12px; bottom: 52px; z-index: 1; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
          max-width: min(380px, calc(100% - 24px)); pointer-events: none; }
 .toast { margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow);
          color: var(--text); font-size: 13px; line-height: 1.35; animation: arrive .15s ease-out; }
 @keyframes arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+.spinner { display: inline-block; vertical-align: -0.15em; width: 1em; height: 1em; box-sizing: border-box; margin-right: 8px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }

@@ -354,3 +354,18 @@ test("the first insert at a custom pose reads its model matrices once", async ()
   await view.modelLayout;
   expect(rereads).toBe(0);
 });
+
+test("the edit stays busy until every changed visible mesh finishes refreshing", async () => {
+  const view = Object.create(TrackView.prototype);
+  const a = Promise.withResolvers<void>(), b = Promise.withResolvers<void>();
+  Object.assign(view, {data: {meshes: []}, geometryPreview: {active: false, changedMeshes: new Set()},
+    refresh: (i: number) => i === 1 ? a.promise : b.promise});
+  let finished = false;
+  const refreshed = Promise.resolve(view.refreshMeshes([1, 2])).then(() => { finished = true; });
+  a.resolve();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(finished).toBe(false);
+  b.resolve();
+  await refreshed;
+  expect(finished).toBe(true);
+});

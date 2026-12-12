@@ -5,9 +5,18 @@
 export class Latest {
   private n = 0;
 
-  next() { return ++this.n; }
+  constructor(private progress?: (message: string | null) => void) {}
+
+  next() { this.progress?.(null); return ++this.n; }
+
+  /** Keep this request's progress until it finishes or a later pick dismisses it. */
+  async track<T>(token: number, message: string, work: Promise<T>) {
+    if (this.current(token)) this.progress?.(message);
+    try { return await work; }
+    finally { if (this.current(token)) this.progress?.(null); }
+  }
 
   current(token: number) { return token === this.n; }
 
-  drop() { this.n++; }
+  drop() { this.next(); }
 }

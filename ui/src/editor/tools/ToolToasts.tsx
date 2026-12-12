@@ -1,38 +1,31 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import styles from "./ToolToasts.module.css";
 
-const SHOWN_MS = 3000;      // long enough to read a sentence, short enough not to cover the view while working on
-const MOST = 5;             // more at once is a burst of one action's steps: the oldest go first
+const SHOWN_MS = 3000; // Reading time for feedback after a click. Pending work follows its own lifetime.
 
-/** Add each note to the stack, including simultaneous refusals from one tool action. */
+/** The newest tool message replaces the previous one in the same place. */
 export function useToolToasts() {
-  const [shown, setShown] = useState<{id: number; text: string}[]>([]);
-  const next = useRef(0);
-  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
-
-  const show = useCallback((text:string) => {
-    const id = next.current++;
-    setShown(list => [...list, {id, text}].slice(-MOST));
-    const timer = setTimeout(() => {
-      timers.current.delete(timer);
-      setShown(list => list.filter(item => item.id !== id));
-    }, SHOWN_MS);
-    timers.current.add(timer);
+  const [shown, setShown] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const show = useCallback((text: string) => {
+    clearTimeout(timer.current);
+    setShown(text);
+    timer.current = setTimeout(() => setShown(null), SHOWN_MS);
   }, []);
-
-  useEffect(() => {
-    const pending = timers.current;
-    return () => { for (const timer of pending) clearTimeout(timer); pending.clear(); };
-  }, []);
-
+  useEffect(() => () => clearTimeout(timer.current), []);
   return {shown, show};
 }
 
-export function ToolToasts({shown}: {shown: {id:number; text:string}[]}) {
-  if (!shown.length) return null;
+export function ToolProgress({label}: {label: string}) {
+  return <><span className={styles.spinner} role="progressbar" aria-label={label} />{label}</>;
+}
+
+export function ToolToasts({shown, progress}: {shown: string | null; progress: string | null}) {
+  if (!shown && !progress) return null;
   return (
     <div id="edit-tool-toasts" className={styles.stack} role="status" aria-live="polite">
-      {shown.map(item => <p key={item.id} className={styles.toast}>{item.text}</p>)}
+      {shown && <p className={styles.toast}>{shown}</p>}
+      {progress && <p className={styles.toast}><ToolProgress label={progress} /></p>}
     </div>
   );
 }

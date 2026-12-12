@@ -266,17 +266,39 @@ def editor_source(scan, objects, placed):
             [pose for pose in placed if pose["id"].split("#")[0] not in ids])
 
 
-def meshes_at_height(scan, placed, heights):
-    """Generated model mesh numbers moved rigidly by heights at their posed anchor, with no vertex reads. Pure."""
-    if not scan.get("models"):
+def anchors_at_changed_height(models, poses, before, after):
+    """IDs of models whose posed anchor changes elevation between two height lists. Pure.
+
+    Applying or undoing a road edit can only affect anchors inside the rasters that changed.
+    Compare the combined fields there so overlapping strokes and cancellation follow the displayed surface.
+    """
+    old, new = ({op["id"]: op for op in ops} for ops in (before, after))
+    changed = [op for a, b in ((old, new), (new, old)) for key, op in a.items() if op != b.get(key)]
+    if not changed or not models:
         return set()
-    poses, field = {p["id"]: p for p in placed}, trackheights.Field(heights)
-    changed = set()
-    for instance in scan["models"]:
-        pose = poses.get(instance["id"] + "#0", {})
-        at = instance["at"]
-        if field.at(at[0] + pose.get("x", 0), at[2] + pose.get("z", 0))[0]:
-            changed.add(instance["id"])
+    anchors = []
+    for model in models:
+        pose = poses.get(model["id"] + "#0", {})
+        x, _, z = model["at"]
+        anchors.append((x + pose.get("x", 0), z + pose.get("z", 0)))
+    x, z = np.asarray(anchors).T
+    inside = np.zeros(len(x), bool)
+    for op in changed:
+        x0, z0, x1, z1 = trackheights._box(op)
+        inside |= (x >= x0) & (x <= x1) & (z >= z0) & (z <= z1)
+    indices = np.flatnonzero(inside)
+    if not len(indices):
+        return set()
+    heights = [trackheights.Field(ops).at(x[indices], z[indices])[0] for ops in (before, after)]
+    return {models[i]["id"] for i in indices[heights[0] != heights[1]]}
+
+
+def meshes_at_height(scan, placed, heights):
+    """Generated mesh numbers whose posed model anchors move under heights. Pure."""
+    poses = {p["id"]: p for p in placed}
+    changed = anchors_at_changed_height(scan.get("models", []), poses, [], heights)
+    if not changed:
+        return set()
     return {i for i, mesh in enumerate(scan["meshes"]) if mesh.get("model", {}).get("instance") in changed}
 
 

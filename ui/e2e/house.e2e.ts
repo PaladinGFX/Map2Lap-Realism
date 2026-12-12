@@ -8,7 +8,11 @@ test("Edit previews a house, applies its roof in one step and retains it after S
   const objects = page.locator("#edit-bar section").filter({has: page.getByRole("heading", {name: "Objects"})});
   await objects.getByRole("button", {name: "Edit", exact: true}).click();
   await expect(page.locator("#edit-help")).toContainText("Edit (E)");
+  const hold = Promise.withResolvers<void>();
+  await page.route("**/house-preview", async route => { await hold.promise; await route.continue(); }, {times: 1});
   await page.mouse.click(house.x, house.y);
+  await expect(page.getByRole("dialog").getByRole("progressbar", {name: "Loading preview…"})).toBeVisible();
+  hold.resolve();
   await page.getByRole("dialog", {name: "Edit house"}).getByRole("button", {name: "Cancel"}).click();
   await page.mouse.click(house.x, house.y, {button: "right"});
   await page.getByRole("menuitem", {name: /Edit/}).click();

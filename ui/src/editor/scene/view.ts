@@ -107,6 +107,13 @@ export class TrackView {
   private modelLayout?: Promise<void>;
   private modelLayoutEpoch = 0;
   private modelTransformVersion = 0;
+  private modelPoseFilter?: () => (id: string) => boolean;
+  setModelPoseFilter(filter: typeof this.modelPoseFilter) { this.modelPoseFilter = filter; }
+
+  private acceptModelPose() {
+    const current = this.modelPoseFilter?.();
+    return (id: string) => !this.mover.awaitingPlacement(id + "#0") && (current?.(id) ?? true);
+  }
   private treeFx = new TreeFxDraw(this.scene, {
     trees: () => fetchJson<TreeFxTrees>(this.treeUrl(""), this.loading.signal),
     model: name => fetchJson<TreeFxModel>(this.treeUrl(`/${name}`), this.loading.signal),
@@ -841,8 +848,9 @@ export class TrackView {
   refreshMeshes(meshes: number[], more = false, trees: TreeFxChange | null = null, previewed?: ReadonlySet<number> | null, appended?: ModelAppend) {
     // (the TreeFX trees an answer changed, taken only once no other change is on its way: an older answer would set back what Move
     // shows of a later notch of the wheel)
+    const updates: Promise<unknown>[] = [];
     if (trees) this.treeChanges = mergeChanges(this.treeChanges, trees);
-    if (this.treeChanges && !more) { const change = this.treeChanges; this.treeChanges = null; void this.applyTrees(change, !meshes.includes(-2)); }
+    if (this.treeChanges && !more) { const change = this.treeChanges; this.treeChanges = null; updates.push(this.applyTrees(change, !meshes.includes(-2))); }
     if (meshes.includes(-2)) {
       const pending = appended ? this.modelLayout : undefined;
       const epoch = appended ? this.modelLayoutEpoch : ++this.modelLayoutEpoch;
@@ -855,20 +863,22 @@ export class TrackView {
           if ((current.draft ?? 0) >= appended.draft) return;  // already included in a newer full index
           if ((current.draft ?? 0) === appended.from_draft) {
             await this.appendModels(current, appended);
-            if (mine === this.token && epoch === this.modelLayoutEpoch) this.refreshParts([], more, previewed);
+            if (mine === this.token && epoch === this.modelLayoutEpoch) await this.refreshParts([], more, previewed);
             return;
           }
         }
         await this.reloadModels();
-        if (mine === this.token && epoch === this.modelLayoutEpoch) this.refreshParts(meshes.filter(i => i >= 0), more, previewed);
+        if (mine === this.token && epoch === this.modelLayoutEpoch) await this.refreshParts(meshes.filter(i => i >= 0), more, previewed);
       })();
       this.modelLayout = update;
-      void update.finally(() => { if (this.modelLayout === update) this.modelLayout = undefined; });
-      return;
+      updates.push(update.finally(() => { if (this.modelLayout === update) this.modelLayout = undefined; }));
+    } else {
+      if (meshes.some(i => this.data?.meshes.find(m => m.i === i)?.model)) updates.push(this.refreshModelTransforms());
+      if (meshes.includes(-1)) updates.push(this.syncCopies());
+      const parts = this.refreshParts(meshes, more, previewed);
+      if (parts) updates.push(parts);
     }
-    if (meshes.some(i => this.data?.meshes.find(m => m.i === i)?.model)) void this.refreshModelTransforms();
-    if (meshes.includes(-1)) void this.syncCopies();
-    this.refreshParts(meshes, more, previewed);
+    if (updates.length) return Promise.all(updates);
   }
 
   private refreshParts(meshes: number[], more: boolean, previewed?: ReadonlySet<number> | null) {
@@ -882,7 +892,7 @@ export class TrackView {
     } else if (!this.geometryPreview.active) changed.clear();
     if (!all.size) return;
     this.heightsVersion++;
-    for (const i of all) if (i >= 0) void this.refresh(i);
+    return Promise.all([...all].filter(i => i >= 0).map(i => this.refresh(i)));
   }
 
   /** Install new picking ranges together with their drawable instances. A later model sync or track change supersedes this one. */
@@ -891,7 +901,7 @@ export class TrackView {
     const models = [...current.models ?? [], ...added.models];
     const matrices = {...current.model_matrices, ...added.model_matrices};
     try {
-      await this.modelDraw.sync(models, current.model_assets ?? {}, matrices);
+      await this.modelDraw.sync(models, current.model_assets ?? {}, matrices, id => Object.hasOwn(added.model_matrices, id));
       if (mine !== this.token || asked !== this.modelTransformVersion) return;
       this.data = {...current, draft: added.draft, models, model_matrices: matrices,
         meshes: [...current.meshes, ...added.meshes], objects: {...current.objects, ...added.objects},
@@ -908,6 +918,7 @@ export class TrackView {
   /** Commit model bindings/matrices and the preceding copy layout together; models need no per-instance buffers. */
   private async reloadModels(): Promise<number | null> {
     const mine = this.token, asked = ++this.modelTransformVersion, signal = this.loading.signal;
+    const accept = this.acceptModelPose();
     ++this.copyVersion; this.copyLoading?.abort();
     try {
       const data = await fetchJson<TrackIndex>(`/api/editor/${encodeURIComponent(this.trackName)}/index`, signal);
@@ -924,7 +935,7 @@ export class TrackView {
       })));
       if (mine !== this.token || asked !== this.modelTransformVersion) return null;
       if (data.models?.length) this.ensureModelLight();
-      await this.modelDraw.sync(data.models ?? [], data.model_assets ?? {}, data.model_matrices ?? {});
+      await this.modelDraw.sync(data.models ?? [], data.model_assets ?? {}, data.model_matrices ?? {}, accept);
       if (mine !== this.token || asked !== this.modelTransformVersion) return null;
       // Models own no numbered scene meshes. Copies can take their former numbers without displacing an instance.
       if (copiesChanged && (copies.length || oldCopies)) this.applyCopies(data, copyBuffers, this.heightsVersion);
@@ -943,11 +954,12 @@ export class TrackView {
   }
 
   private async refreshModelTransforms() {
+    const accept = this.acceptModelPose();
     const mine = this.token, asked = ++this.modelTransformVersion, signal = this.loading.signal;
     try {
       const data = await fetchJson<TrackIndex>(`/api/editor/${encodeURIComponent(this.trackName)}/index`, signal);
       if (mine !== this.token || asked !== this.modelTransformVersion) return;
-      this.modelDraw.transforms(data.model_matrices ?? {});
+      this.modelDraw.transforms(data.model_matrices ?? {}, accept);
       this.mover.followModels();
       this.selection.reframe(); this.dirty = true; this.hoverDue = true;
     } catch (error) { if (mine === this.token && !signal.aborted) this.onViewFailed((error as Error).message); }
@@ -1065,7 +1077,8 @@ export class TrackView {
       await this.treeFx.apply(change);
       if (mine !== this.token) return;
       // A binding reload already brings every pose. A competing pose-only refresh would cancel it and leave insertion previews over the trees.
-      if (refreshTransforms && this.data?.models?.some(m => this.data?.model_assets?.[m.asset]?.native_tree && change.trees[m.id + "#0"])) void this.refreshModelTransforms();
+      const transforms = refreshTransforms && this.data?.models?.some(m => this.data?.model_assets?.[m.asset]?.native_tree && change.trees[m.id + "#0"])
+        ? this.refreshModelTransforms() : undefined;
       this.modelDraw.refreshNative();
       if (this.data) this.settlePending(this.data);
       this.ghost.settleTrees(id => !!this.treeFx.tree(id), change.gone);
@@ -1073,6 +1086,7 @@ export class TrackView {
       this.mover.followTrees();
       this.selection.reframe(); this.selection.reframeMarked();
       this.dirty = true; this.hoverDue = true;
+      await transforms;
     } catch (error) {
       if (mine === this.token && !this.loading.signal.aborted) this.onViewFailed((error as Error).message);
     }
@@ -1134,7 +1148,7 @@ export class TrackView {
     } catch (e) {
       // (another track was asked for: nothing to say. Else the picture is behind what is kept: it mustn't look as if it were up to date)
       if (mine === this.token && !signal.aborted && m.userData.asked === asked && this.byNumber.get(i) === m) {
-        if (e instanceof MeshFetchError && e.status === 409 && (m.userData.info as MeshInfo).copy) void this.syncCopies();
+        if (e instanceof MeshFetchError && e.status === 409 && (m.userData.info as MeshInfo).copy) await this.syncCopies();
         else this.onViewFailed((e as Error).message);
       }
     }

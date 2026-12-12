@@ -226,10 +226,10 @@ export function InspectorPanel({tab, setTab, children}: {tab?: InspectorTab; set
   );
 }
 
-export function Inspector({name, picked, surfaces, marked, view, state, onSurface,
+export function Inspector({name, picked, surfaces, marked, view, state, onSurface, onSurfaceBusy,
   onMaterialOpen, concreteRailing, restyling = null, notes, transform, edits, kerbControls, standaloneAppearance, activeTool, scenery, buildOptions}: {
   name: string; picked: Picked | null; surfaces: SurfacePoint[]; marked: Marked[]; view: TrackView; state: EditState;
-  onSurface: (selection: SurfaceSelection | null) => void; onMaterialOpen: () => void; textureRevision: number;
+  onSurface: (selection: SurfaceSelection | null) => void; onSurfaceBusy?: (busy: boolean) => void; onMaterialOpen: () => void; textureRevision: number;
   restyling?: Restyling | null;      // (null: the track can't be edited now)
   notes?: ReactNode;
   edits?: TrackEdits;
@@ -269,7 +269,7 @@ export function Inspector({name, picked, surfaces, marked, view, state, onSurfac
         {chosen && !chosen.surface && <><strong>{chosen.all.length > 1 ? `${chosen.all.length} objects` : chosen.kind}</strong>
           {chosen.id && <p className={styles.identifier}>{chosen.id}</p>}</>}
         {marked.length > 0 && <p className="small">{marked.map(g => `All ${sortName(g.sort)}`).join(", ")}</p>}
-        {surfaces.length > 0 && <SurfaceInfo key={JSON.stringify(surfaces)} name={name} surfaces={surfaces} view={view} onSelected={onSurface} />}
+        {surfaces.length > 0 && <SurfaceInfo key={JSON.stringify(surfaces)} name={name} surfaces={surfaces} view={view} onSelected={onSurface} onBusy={onSurfaceBusy} />}
         {chosen?.inspection && chosen.all.length <= 1 && <SelectionFacts hovered={chosen.inspection.hovered} />}
         {!chosen && !surfaces.length && !marked.length && <p className="small muted">{kerbControls
           ? "Racing kerb selected. Its complete mesh is highlighted in the view."

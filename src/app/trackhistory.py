@@ -1,5 +1,4 @@
-"""The Editor's Undo and Redo steps of a track's draft (trackedits), kept beside it in out/edits/<name>.history.json, so a reload
-or a server restart keeps them.
+"""The Editor's Undo and Redo steps of a track's draft (trackedits), persisted across restarts.
 
 The page sends each save's change of them (problem, merged): the steps' order now ("past" oldest first, "future" with the next Redo
 last) and only the steps and items the server does not hold yet. A step ("entry") is the draft at that point, each list of objects
@@ -7,14 +6,15 @@ by item keys (KEYED: a height change, a placement, a deleted object ...), the ot
 however many keys name it ("items" key -> hash, "blobs" hash -> content): a step that adds one height change costs that change, not
 the draft again.
 
-The file holds for one draft revision and one build ("revision", "base"): written just before its draft, a draft written without it
-(an older page) or after a crash between the two leaves it unread (read), so Undo never brings back what belongs to another draft.
+History belongs to one source and draft revision. Patched drafts commit their history in draftstore's transaction.
+Legacy JSON history is matched to its separate draft by revision and source.
 """
+from pathlib import Path
 import hashlib
 import json
 import os
 
-from app import mytracks
+from app import draftstore, mytracks
 
 SCHEMA = 1
 MAX_STEPS = 100             # Undo steps kept, as many in the page (ui/src/editor/state/edits.ts HISTORY)
@@ -25,8 +25,20 @@ KEYED = ("removed", "heights", "placed", "copies", "models", "surfaces", "trees"
 
 
 def path_of(name):
-    """Where the history of the track name's draft lies, beside it (trackedits.path_of). Pure."""
+    """The legacy JSON history of track name. Pure."""
     return os.path.join(mytracks.ROOT, "out", "edits", name + ".history.json")
+
+
+def _database(name):
+    """Database holding both draft and history after migration."""
+    from app import trackedits
+    return draftstore.database(trackedits.path_of(name))
+
+
+def exists(name):
+    """Whether the editor has a persisted undo history to fetch."""
+    db = _database(name)
+    return draftstore.meta(db, "order") is not None if db.is_file() else Path(path_of(name)).is_file()
 
 
 def _key(value):
@@ -127,9 +139,14 @@ def _well_formed(d):
 
 def stored(name, base, revision):
     """The history of the track name's draft in that revision for that build, None if there is none for it."""
+    db = _database(name)
+    if db.is_file():
+        return draftstore.history(db, base, revision)
     try:
         with open(path_of(name), encoding="utf-8") as f:
             d = json.load(f)
+    except FileNotFoundError:
+        return draftstore.history(db, base, revision) if db.is_file() else None
     except (OSError, ValueError):
         return None
     if not _well_formed(d) or d.get("base") != base or d.get("revision") != revision:
@@ -146,6 +163,14 @@ def read(name, base, revision):
 def write(name, history, base, revision, write_file=None):
     """history as the one of the draft in that revision for that build. write_file(path, content): whole or not at all
     (trackedits._write)."""
+    db = _database(name)
+    if db.is_file():
+        try:
+            draftstore.set_history(db, base, revision, history)
+        except draftstore.Conflict as exc:
+            from app.trackedits import Conflict
+            raise Conflict(name) from exc
+        return
     if write_file is None:
         from app.trackedits import _write as write_file
     write_file(path_of(name), {"schema": SCHEMA, "base": base, "revision": revision, **history})

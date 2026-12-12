@@ -125,24 +125,27 @@ class RoadToolHandlers:
                     region = roadregion.strip_selection(path, net)
                 else:
                     region = roadregion.selection(path, net)
+                blend = body.get("blend", 6)
                 if what == "way":
                     lines = [[[x, 0., z] for x, z in line] for line in net["lines"]]
                     answer = {"lines": lines, "region": region, "width": round(mapped_width, 1)}
-                    if body.get("preview") is True:
-                        try:
+                else:
+                    moved = trackedits.moved_without(ac, name, base, body.get("replace"))
+                    slant = trackedits.banked(ac, name, base)
+                    op, influence = roadnet.change_of(path, scan, moved, net, region, blend, body.get("strength"), secrets.token_hex(8), slant=slant)
+                    moved = trackedits.remember_meshes(ac, name, base, op, body.get("replace"))
+                    answer = {"height": op, "influence": influence, "standing": trackheights.standing(path, scan, trackview.list_of(path), op)}
+                if body.get("preview") is True:
+                    try:
+                        # The proposal already has its resulting geometry. Its colours can arrive before autosave.
+                        if what == "way":
                             moved = trackedits.moved_without(ac, name, base, body.get("replace"))
-                            ideal, _ = roadnet.change_of(path, scan, moved, net, region, body.get("blend", 6), 1,
-                                                          "preview", preview=True, slant=trackedits.banked(ac, name, base))
-                            answer["difference"] = roadnet.signed_preview(ideal, region)
-                        except (ValueError, trackband.Refused) as error:
-                            answer["difference_error"] = str(error)
-                    return self._send(200, answer)
-                moved = trackedits.moved_without(ac, name, base, body.get("replace"))
-                op, influence = roadnet.change_of(path, scan, moved, net, region, body.get("blend", 6), body.get("strength"), secrets.token_hex(8),
-                                                  slant=trackedits.banked(ac, name, base))
-                trackedits.remember_meshes(ac, name, base, op, body.get("replace"))
-                return self._send(200, {"height": op, "influence": influence,
-                                       "standing": trackheights.standing(path, scan, trackview.list_of(path), op)})
+                            slant = trackedits.banked(ac, name, base)
+                        ideal, _ = roadnet.change_of(path, scan, moved, net, region, blend, 1, "preview", preview=True, slant=slant)
+                        answer["difference"] = roadnet.signed_preview(ideal, region)
+                    except (ValueError, trackband.Refused) as error:
+                        answer["difference_error"] = str(error)
+                return self._send(200, answer)
             moved = trackedits.moved_without(ac, name, base, body.get("replace"))
             road = trackband.road_cells(path, base)
             if what == "way":

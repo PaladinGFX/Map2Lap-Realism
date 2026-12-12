@@ -56,6 +56,22 @@ async function bankOnePercent(page: Page, options: Locator, c: {x: number; y: nu
   await saved(page);
 }
 
+test("the road read has one persistent spinner and Escape dismisses it before the reply", async ({page, backend}) => {
+  const {a, b} = await onRoad(page, backend);
+  await page.keyboard.press("u");
+  await page.mouse.click(a.x, a.y);
+  const read = await hold(page, "**/alpha/bank/way");
+  await page.mouse.click(b.x, b.y); await read.held;
+  const spinner = page.locator("#edit-tool-toasts").getByRole("progressbar");
+  try {
+    await expect(spinner).toBeVisible();
+    await page.clock.install(); await page.clock.fastForward(5000);
+    await expect(spinner).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(spinner).toHaveCount(0);
+  } finally { read.release(); }
+});
+
 test("U and the button take up Bank road", async ({page, backend}) => {
   await onRoad(page, backend);
   await page.keyboard.press("u");

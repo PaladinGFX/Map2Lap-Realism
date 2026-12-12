@@ -12,13 +12,14 @@ import math
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 import threading
 
 import numpy as np
 
 
-from app import (lanerecording, cardensity, mytracks, placement, trackcopies, trackdetail, trackheights, trackhistory, trackkerbs, trackmodels, tracknative, trackpaint, trackplace, trackstitch, tracksurfaces,
+from app import (cardensity, draftstore, lanerecording, mytracks, placement, trackcopies, trackdetail, trackheights, trackhistory, trackkerbs, trackmodels, tracknative, trackpaint, trackplace, trackstitch, tracksurfaces,
                  tracktrees, trackverges, trackview, trackhouses, trackwalls, treespacing)
 from track import aicorrections, aimargins, groundmaterial, objectlist, route_race
 
@@ -33,6 +34,7 @@ MAX_ID, MAX_UNANSWERED = 64, 64
 _saving = threading.Lock()          # (the server answers in threads: reading the revision and writing belong together)
 _now_lock, _now = threading.Lock(), {}      # (moved_now's last answer)
 _context_lock, _context_cache = threading.RLock(), {}  # one validated draft/scan, shared by thousands of mesh GETs
+_validated_store = None             # last committed or fully validated (database path, filesystem stamp)
 _meshes_of = {}                     # (remember_meshes: a height change's id and the placements it was made under: the meshes it moves)
 MAX_REMEMBERED = 4096               # (more than a day's strokes; forgotten, they are reckoned again)
 _reckoned_lock, _reckoned = threading.Lock(), {}    # (_changed: the drafts' states reckoned last, by what they hold; _heights_and_moved holds _now_lock)
@@ -48,7 +50,7 @@ class Conflict(Exception):
 
 
 def path_of(name):
-    """Where the draft of the track name lies. Pure."""
+    """Legacy JSON draft path for track name. Its SQLite replacement has the same stem. Pure."""
     return os.path.join(mytracks.ROOT, "out", "edits", name + ".json")
 
 
@@ -66,9 +68,10 @@ def clear(name, revision=None):
     if not NAME.fullmatch(name):
         return
     with _saving:
-        if revision is None or (os.path.exists(path_of(name)) and revision == _stored(path_of(name))["revision"]):
+        if revision is None or (draftstore.active(path_of(name)).is_file() and revision == _stored(path_of(name))["revision"]):
             trackhistory.remove(name)
             Path(path_of(name)).unlink(missing_ok=True)
+            draftstore.database(path_of(name)).unlink(missing_ok=True)
 
 
 def changes(ac, name):
@@ -168,12 +171,26 @@ def _stored(path, saved=None):
     """The list in the file: {"base", "revision", "deleted", "object_sorts", "heights", "placed"}. None there: the recipe saved, or an
     empty one.
     Not readable as a list: an empty one that says "broken", it is not overwritten without being asked."""
+    global _validated_store
     try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
-        if _well_formed(d):
-            return d
+        db = draftstore.database(path)
+        stamp = _stamp(db)
+        if stamp is not None:
+            d = draftstore.read(db)
+            if _validated_store == (db, stamp):
+                return d
+            if _well_formed(d):
+                _validated_store = (db, stamp)
+                return d
+        else:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            if _well_formed(d):
+                return d
     except FileNotFoundError:
+        # Migration publishes the complete database before retiring the legacy JSON. A reader can straddle both.
+        if db.is_file():
+            return _stored(path, saved)
         if saved:
             if (trackheights.problems(saved.get("heights", [])) or placement.problems(saved.get("placed", []))
                     or trackcopies.problems(saved.get("copies", [])) or trackpaint.problems(saved.get("paints", []))
@@ -192,7 +209,7 @@ def _stored(path, saved=None):
                     "houses": saved.get("houses", []), "walls": saved.get("walls", []), "kerbs": saved.get("kerbs", []), "stitches": saved.get("stitches", []), "aiCorrections": saved.get("aiCorrections", []),
                     "aiLine": saved.get("aiLine"), "aiMargins": saved.get("aiMargins", []), 'tree_spacing': saved.get('tree_spacing'), 'car_density': saved.get('car_density')}
         return {"base": None, "revision": 0, "deleted": []}
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, sqlite3.DatabaseError):
         pass
     return {"base": None, "revision": 0, "deleted": [], "broken": True}
 
@@ -212,7 +229,7 @@ def load(ac, name, *, for_write=False):
     if for_write and not same and s["base"] is not None:
         raise Conflict(name)
     trees = s.get("trees", []) if same else []
-    return {"base": revision, "revision": s["revision"], "deleted": s["deleted"] if same else [],
+    return {"edits_patch": True, "edits_list_parts": True, "base": revision, "revision": s["revision"], "deleted": s["deleted"] if same else [],
             "object_sorts": s.get("object_sorts", []) if same else [],
             "heights": s.get("heights", []) if same else [], "placed": s.get("placed", []) if same else [], "copies": s.get("copies", []) if same else [], "paints": s.get("paints", []) if same else [],
             "models": s.get("models", []) if same else [], "surfaces": s.get("surfaces", []) if same else [], "trees": trees,
@@ -251,7 +268,7 @@ def open_draft(ac, name):
         if saved:
             shared = [key for key in ("models", "placed") if draft[key] and saved[key] == draft[key]]
             saved = {**{k: v for k, v in saved.items() if k not in shared}, "from_draft": shared}
-        return {**draft, "saved": saved, "history_pending": os.path.isfile(trackhistory.path_of(name))}
+        return {**draft, "saved": saved, "history_pending": trackhistory.exists(name)}
 
 
 def opened_history(ac, name, base, revision):
@@ -349,7 +366,7 @@ def context(ac, name, revision, copies=None, models=None, walls=None, kerbs=None
 def _context_key(ac, name, path, revision):
     """What a context holds for: its source and revision, and the state of the draft, the track's info and the object list."""
     info = os.path.join(os.path.dirname(trackview.kn5_path(ac, name)), mytracks.FILE)
-    return path, revision, _stamp(_file(ac, name)), _stamp(info), _stamp(os.path.join(os.path.dirname(path), objectlist.FILE))
+    return path, revision, _stamp(draftstore.active(_file(ac, name))), _stamp(info), _stamp(os.path.join(os.path.dirname(path), objectlist.FILE))
 
 
 def _stamp(path):
@@ -548,7 +565,7 @@ def _heights_and_moved(ac, name, revision):
     between them would make them disagree."""
     path, saved = _file(ac, name), trackview.recipe(ac, name)
     try:
-        st = os.stat(path)
+        st = os.stat(draftstore.active(path))
         state = (st.st_mtime_ns, st.st_size)
     except OSError:
         state = None
@@ -672,7 +689,7 @@ def _meshes_of_height(path, scan, objects, placed, op, refuse=False):
 def remember_meshes(ac, name, revision, op, replace=None):
     """The draft with the height change op added last, in place of the change replace (a smoothing's before: the page puts it there), and the meshes op
     moves, reckoned while it is made: those otherwise with it than without it. Saving it and the meshes handed out then needn't reckon them again.
-    InTheWay if it can't be applied (trackheights.moved)."""
+    Returns the moved geometry of the proposal. InTheWay if it can't be applied (trackheights.moved)."""
     path, scan, objects = context(ac, name, revision)
     heights, placed, _moved = _heights_and_moved(ac, name, revision)
     omitted = _replace_ids(heights, replace)
@@ -685,6 +702,7 @@ def remember_meshes(ac, name, revision, op, replace=None):
         if len(_meshes_of) > MAX_REMEMBERED:
             _meshes_of.clear()
         _meshes_of[(op["id"], trackmodels._digest(_state_key(path, scan, [], placed)))] = known
+    return after
 
 
 def _alike(a, b):
@@ -721,6 +739,39 @@ def _meshes_between(path, scan, objects, before, after):
     return ([-2] if modeled else []) + ([-1] if copied else []) + sorted(i for i in out if not copied or not scan["meshes"][i].get("copy"))
 
 
+def _list_from_parts(previous, parts):
+    """The new ordered list from retained ranges of previous and newly supplied items. Pure."""
+    if not isinstance(parts, list):
+        raise Invalid("List parts must be an array")
+    used = bytearray(len(previous))
+    result = []
+    for part in parts:
+        if not isinstance(part, dict):
+            raise Invalid("Invalid list part")
+        if part.keys() == {"add"} and isinstance(part["add"], list):
+            result.extend(part["add"])
+            continue
+        if part.keys() != {"start", "count"}:
+            raise Invalid("Invalid retained range")
+        start, count = part["start"], part["count"]
+        if type(start) is not int or type(count) is not int or start < 0 or count <= 0 or start + count > len(previous):
+            raise Invalid("Retained range is outside the previous list")
+        end = start + count
+        if used.find(1, start, end) >= 0:
+            raise Invalid("Retained ranges overlap")
+        used[start:end] = b"\x01" * count
+        result.extend(previous[start:end])
+    return result
+
+
+def _expanded_patch(body, stored):
+    """The partial request with models and placed ranges expanded against its verified revision. Pure."""
+    parts = body["list_parts"]
+    if not isinstance(parts, dict) or parts.keys() - {"models", "placed"} or parts.keys() & body.keys():
+        raise Invalid("List parts must name models or placements once")
+    return {**body, **{key: _list_from_parts(stored.get(key, []), value) for key, value in parts.items()}}
+
+
 def save(ac, name, body):
     """save_telling, its new revision."""
     return save_telling(ac, name, body)["revision"]
@@ -731,6 +782,7 @@ def save_telling(ac, name, body):
     of the one on disk, if it was made from that one and for this kn5 (else Conflict). No "heights", "placed" or "surfaces": those on disk stay. "unanswered": the ids of its saves it heard nothing back from: the last save on disk being one
     of them, the page's revision is only behind by an answer lost on the way (or a page closing with a save under way). Returns {"revision": the new one, "meshes": the numbers of those it changed
     the height changes or placements of, for the view to fetch anew}."""
+    global _validated_store
     if not isinstance(body, dict):
         raise Invalid("no list")
     path = _file(ac, name)
@@ -743,9 +795,28 @@ def save_telling(ac, name, body):
             raise Conflict(name)
         s = _stored(path, trackview.recipe(ac, name))
         known = body.get("revision") == s["revision"] or s.get("last") in unanswered
+        db = draftstore.database(path)
+        patch = body.get("patch") is True
+        if "list_parts" in body and not patch:
+            raise Invalid("List parts require a revision-bound draft patch")
+        fingerprint = draftstore.request_key(body) if patch else None
+        if patch:
+            if "history" not in body or body["history"] is None:
+                raise Invalid("A draft patch needs its undo history")
+            if s.get("last") == request and db.is_file():
+                replay = draftstore.meta(db, "replay")
+                if replay and replay["key"] == fingerprint and replay["answer"]["revision"] == s["revision"]:
+                    return replay["answer"]
+            if s.get("broken") or type(body.get("revision")) is not int or body["revision"] != s["revision"] or s["base"] not in (None, revision):
+                raise Conflict(name)
+            baseline = s if s["base"] == revision else {}
+            if "list_parts" in body:
+                body = _expanded_patch(body, baseline)
+            # Other fields already default to the retained draft in the legacy full-snapshot handler.
+            body = {"deleted": baseline.get("deleted", []), "object_sorts": baseline.get("object_sorts", []), **body}
         copies = body.get("copies", s.get("copies", []) if s["base"] == revision else [])
         models = body.get("models", s.get("models", []) if s["base"] == revision else [])
-        wrong = trackmodels.problems(models)
+        wrong = trackmodels.problems(models) if not patch or "models" in body else None
         if wrong:
             raise Invalid(wrong)
         try:
@@ -847,18 +918,21 @@ def save_telling(ac, name, body):
             textures = trackpaint.changed(ac, name, revision, previous_paints, paints)
         except ValueError as error:
             raise Invalid(str(error)) from error
-        # The Undo steps first, for the draft written next: cut off between the two, they belong to no draft and are not read.
-        kept = None
-        if change is None:
-            trackhistory.remove(name)
-        else:
-            history, kept = trackhistory.merged(trackhistory.stored(name, revision, s["revision"]) if s["base"] == revision else None, change)
-            trackhistory.write(name, history, revision, new, _write)
-        _write(path, {"schema": SCHEMA, "base": revision, "revision": new, "last": request, "deleted": deleted,
+        draft = {"schema": SCHEMA, "base": revision, "revision": new, "last": request, "deleted": deleted,
                       "object_sorts": object_sorts, "heights": heights, "placed": placed, "copies": copies, "paints": paints, "models": models,
                       "surfaces": surfaces, "trees": added, "trees_next": trees_next, "houses": houses, "walls": walls, "kerbs": kerbs, "stitches": stitches, "aiCorrections": corrections,
                       "aiLine": line, "aiMargins": margins,
-                      'tree_spacing': spacing, 'car_density': density})
+                      'tree_spacing': spacing, 'car_density': density}
+        transactional = patch or db.is_file()
+        history_before = history_after = order = kept = None
+        if change is not None:
+            order = {k: change[k] for k in ("past", "future")}
+            if db.is_file() and not change["entries"] and not change["items"] and draftstore.meta(db, "order") == order:
+                kept = {"past": len(order["past"]), "future": len(order["future"]), "missing": False}
+            else:
+                history_before = trackhistory.stored(name, revision, s["revision"]) if s["base"] == revision else None
+                history_after, kept = trackhistory.merged(history_before, change)
+                order = {k: history_after[k] for k in ("past", "future")}
         same = s["base"] == revision
         before = {"heights": s.get("heights", []) if same else [], "placed": s.get("placed", []) if same else [], "copies": s.get("copies", []) if same else [], "models": s.get("models", []) if same else [], "houses": s.get("houses", []) if same else [], "walls": s.get("walls", []) if same else [], "kerbs": s.get("kerbs", []) if same else [], "stitches": s.get("stitches", []) if same else []}
         before["surfaces"] = s.get("surfaces", []) if same else []
@@ -872,12 +946,35 @@ def save_telling(ac, name, body):
                            "gone": (moved_trees or {}).get("gone", []) + native_change["gone"]}
         # What was built to check this list is the draft now: the index reads it, and the answer below stays this save's after the lock.
         scan = {**scan, "draft": new, "paints": paints}
+        after = {**layout, "surfaces": surfaces, "heights": heights, "placed": placed}
+        appended = trackview.model_append(scan, objects, before, after, revision, s["revision"]) if same and previous_paints == paints else None
+        answer = {"revision": new, "meshes": _meshes_between(source, scan, objects, before, after),
+                  "textures": textures, "treefx": moved_trees, "history": kept, **({"model_append": appended} if appended else {})}
+        if transactional:
+            migrating = not db.is_file()
+            try:
+                draftstore.commit(db, s, draft, history_before, history_after, order,
+                                  {"key": fingerprint, "answer": answer} if patch else None, MAX_BYTES)
+            except draftstore.Conflict as exc:
+                raise Conflict(name) from exc
+            except ValueError as exc:
+                raise Invalid(str(exc)) from exc
+            except sqlite3.DatabaseError as exc:
+                raise OSError("Could not save Editor draft") from exc
+            _validated_store = (db, _stamp(db))
+            if migrating:
+                # The committed database is authoritative even if cleanup is interrupted.
+                Path(path).unlink(missing_ok=True)
+                Path(trackhistory.path_of(name)).unlink(missing_ok=True)
+        else:
+            if history_after is None:
+                trackhistory.remove(name)
+            else:
+                trackhistory.write(name, history_after, revision, new, _write)
+            _write(path, draft)
         with _context_lock:
             _context_cache.update(key=_context_key(ac, name, source, revision), value=(source, scan, objects))
-    after = {**layout, "surfaces": surfaces, "heights": heights, "placed": placed}
-    appended = trackview.model_append(scan, objects, before, after, revision, s["revision"]) if same and previous_paints == paints else None
-    return {"revision": new, "meshes": _meshes_between(source, scan, objects, before, after),
-            "textures": textures, "treefx": moved_trees, "history": kept, **({"model_append": appended} if appended else {})}
+        return answer
 
 
 def car_density(ac, name, body):

@@ -36,6 +36,7 @@ function useKerbTool({name, view, edits, kerbs, enabled, highlightId, onNote}: K
   /** The free kerb centred on points, shown at once and replaced as the line grows. */
   const place = async (points: [number, number, number][]) => {
     const mine = requests.next();
+    setBusy(points.length >= 2);
     if (points.length < 2) {
       if (free && kerbs.some(k => k.id === free)) edits.removeKerb(free);
       setFree(null); setSelected(null);
@@ -44,6 +45,7 @@ function useKerbTool({name, view, edits, kerbs, enabled, highlightId, onNote}: K
     const result = await post<{line: KerbEdit["line"]; side: Side}>(`/api/editor/${encodeURIComponent(name)}/kerb/way`,
       {base: edits.boundRevision(), mode: "free", points, width: current?.width ?? width});
     if (!requests.current(mine)) return;           // (a newer click asked again, or the kerb was ended)
+    setBusy(false);
     if (result.error || !result.line || !result.side) { onNote(result.error ?? "No kerb could be placed along these points"); return; }
     const kerb: KerbEdit = {id: free ?? crypto.randomUUID(), line: result.line, road_ids: [], side: result.side, centred: true,
       profile: current?.profile ?? profile, width: current?.width ?? width, height: current?.height ?? height};
@@ -71,7 +73,6 @@ function useKerbTool({name, view, edits, kerbs, enabled, highlightId, onNote}: K
     if (!start) { setStart([x, z, y]); setSelected(null); onNote("Mark the end of the kerb on the same road. The first click chooses its edge."); return; }
     const mine = requests.next();
     setBusy(true);
-    onNote("Following the selected road edge…");
     const result = await post<{line: KerbEdit["line"]; side: Side; road_ids: string[]}>(`/api/editor/${encodeURIComponent(name)}/kerb/way`,
       {base: edits.boundRevision(), points: [start, [x, z, y]], width});
     if (!requests.current(mine)) return;
@@ -133,6 +134,7 @@ export type KerbTool = ReturnType<typeof useKerbTool>;
 export function useKerbs({onDelete, ...args}: KerbArgs & {onDelete: () => void}) {
   const kerb = useKerbTool(args);
   const controller: ToolController = {
+    progress: kerb.busy ? "Following the selected road edge…" : null,
     click: kerb.clicked, wheel: kerb.wheel, takesWheel: true, clear: kerb.clear,
     toggleMode: () => kerb.setMode(kerb.mode === "road" ? "free" : "road"),
     key: e => {

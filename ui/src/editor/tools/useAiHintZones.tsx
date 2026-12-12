@@ -86,12 +86,14 @@ export function useAiHintZones(name: string, view: TrackView, edits: TrackEdits,
         return;
       }
       const errors = new Map<string,string>();
+      const messages = new Set<string>();
       for (const {id} of zones) {
         const error = answer.margins[id]?.error ?? answer.guideMarks?.[id]?.error;
         if (!error) continue;
         errors.set(id,error);
-        if (reported.current?.track !== name || reported.current.errors.get(id) !== error) onNote(error);
+        if (reported.current?.track !== name || reported.current.errors.get(id) !== error) messages.add(error);
       }
+      if (messages.size) onNote([...messages].join(" · "));
       reported.current = {track:name, errors};
       if (withMetres) correspondence.current = {revision: laneKey, metres: answer.metres ?? null};
       setReply({zones, refresh, revision, data: {...answer as MarginPreview, metres: correspondence.current?.metres}});
@@ -213,6 +215,7 @@ export function useAiHintZones(name: string, view: TrackView, edits: TrackEdits,
   const sideField = (side: MarginSide) => <SideField side={side} value={existing?.[side] ?? null} enabled={!!target}
     effective={effective(side)} view={view} change={value => change(side, value)} />;
   return {
+    progress: enabled && revision && !current ? "Preparing AI hints…" : null,
     click: (_picked, shift, switchTool) => {
       const id = session.current?.click(shift);
       if (!id) return;

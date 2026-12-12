@@ -21,7 +21,8 @@ export function useSelection({name, view, edits, editable, kerbs, onKerbRemoved,
   const [surfacePicks, setSurfacePicks] = useState<SurfacePoint[]>([]);
   const [surfaceInfo, setSurfaceInfo] = useState<{points: SurfacePoint[]; selection: SurfaceSelection | null} | null>(null);
   const [section, setSection] = useState<Section | null>(null);
-  const [requests] = useState(() => new Latest());     // (a section answered after another pick or a tool change is not shown)
+  const [reading, setReading] = useState<string | null>(null);
+  const [requests] = useState(() => new Latest(setReading));     // (a section answered after another pick or a tool change is not shown)
   const onSurface = useCallback((selection: SurfaceSelection | null) => setSurfaceInfo({points: surfacePicks, selection}), [surfacePicks]);
   const surface = surfaceInfo?.points === surfacePicks ? surfaceInfo.selection : null;
   // (a selected stretch of road verge, or all of it loaded with Shift: Delete takes those triangles)
@@ -52,7 +53,6 @@ export function useSelection({name, view, edits, editable, kerbs, onKerbRemoved,
   const pickSection = (p: Picked, kind: SectionKind, deleteNow: boolean) => {
     const token = requests.next(), text = SECTION_TEXT[kind];
     setSurfacePicks([]); setSection(null); void view.setSurface(null);
-    if (!p.inspection?.hovered.object.startsWith("1WALL_deck_con_")) onNote(text.selecting);
     const received = async (found: Awaited<ReturnType<typeof findSection>>) => {
       if (!found || !deleteNow && !requests.current(token)) return;
       if ("error" in found) { onNote(found.error); return; }
@@ -63,7 +63,7 @@ export function useSelection({name, view, edits, editable, kerbs, onKerbRemoved,
       }
     };
     if (deleteNow) void edits.inTurn(async () => received(await findSection(name, edits.boundRevision(), p, kind)));
-    else void findSection(name, edits.boundRevision(), p, kind).then(received);
+    else void requests.track(token, text.selecting, findSection(name, edits.boundRevision(), p, kind).then(received));
   };
 
   /** Delete's left click: the kerb, object or stretch of road verge under it goes. */
@@ -122,7 +122,7 @@ export function useSelection({name, view, edits, editable, kerbs, onKerbRemoved,
   };
 
   return {
-    picked, marked, setMarked, surfacePicks, setSurfacePicks, surface, onSurface, section, vergeCuts, vergeAt, removable,
+    reading, picked, marked, setMarked, surfacePicks, setSurfacePicks, surface, onSurface, section, vergeCuts, vergeAt, removable,
     take, remove,
     /** Whether X has something to delete (else it takes up Delete). kerb: the one the Inspector shows. */
     deletable: (kerb: KerbEdit | null) => !!(marked.length || removable.length || vergeCuts || kerb || section),

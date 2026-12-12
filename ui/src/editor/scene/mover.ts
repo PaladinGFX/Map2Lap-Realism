@@ -94,6 +94,9 @@ export class ObjectMover {
     }
   }
 
+  /** A released drag on edited terrain may still be waiting for its placement to enter the draft. */
+  awaitingPlacement(id: string) { return this.pendingPivots.has(id); }
+
   /** A drag that could not be accepted returns to the server's kept geometry, including any drag made while it was pending. */
   rejectMove(ids: string[]) {
     for (const id of ids) this.pendingPivots.delete(id);

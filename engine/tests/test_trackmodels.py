@@ -12,6 +12,24 @@ from app import objectlibrary, trackedits, trackcopy, trackview
 from track import kn5, objectlist
 
 
+class LocalHeightTest(unittest.TestCase):
+    def test_only_models_at_changed_posed_anchors_follow_a_height_edit_and_its_undo(self):
+        from app import modeltrees, trackmodels
+        models = [{"id": name, "asset": "a", "at": [x, 0, 2], "scale": 1}
+                  for name, x in [("near", 102), ("far", 100), ("edge", 0)]]
+        scan = {"models": models, "model_assets": {"a": {"native_tree": True, "metres_per_unit": 1, "anchor": [0, 0, 0]}},
+                "meshes": [{"model": {"instance": m["id"]}} for m in models]}
+        placed = [{"id": "near#0", "x": -100, "y": 0, "z": 0, "turn": 0, "scale": 1}]
+        op = {"id": "raise", "x": 0, "z": 0, "nx": 3, "nz": 3, "mm": [0, 0, 0, 0, 80, 0, 0, 0, 0]}
+        before = {"models": models, "placed": placed, "heights": []}
+        after = {**before, "heights": [op]}
+        for a, b, y in [(before, after, .08), (after, before, 0)]:
+            delta = modeltrees.changed(None, None, scan, a, b)
+            self.assertEqual({"near#0"}, set(delta["trees"]))
+            self.assertAlmostEqual(y, delta["trees"]["near#0"]["pos"][1])
+        self.assertEqual({0}, trackmodels.meshes_at_height(scan, placed, [op]))
+
+
 class ModelWorkflowTest(Base):
     def setUp(self):
         super().setUp()

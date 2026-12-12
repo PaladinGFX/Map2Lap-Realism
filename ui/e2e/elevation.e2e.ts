@@ -280,7 +280,10 @@ test("the brush held: what a stroke that is over was refused says nothing about 
   await page.mouse.move(c.x, c.y + 40);
   await page.mouse.down();
   await expect.poll(() => holding !== null).toBe(true);
+  const progress = page.locator("#edit-tool-toasts").getByRole("progressbar", {name: "Previewing elevation…"});
+  await expect(progress).toBeVisible();
   await page.keyboard.press("Escape");
+  await expect(progress).toHaveCount(0);
   await page.mouse.up();
   await page.keyboard.press("h");
   await page.mouse.down();
