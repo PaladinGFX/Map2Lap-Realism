@@ -284,7 +284,7 @@ const sameEdits = (a: Edits, b: Edits) =>
     be changed while the two differ. */
 export class TrackEdits {
   private now: EditState = {...NONE, keptRevision: 0, recipe: null, canUndo: false, canRedo: false, save: "loading", error: null, inTurn: 0};
-  private onMeshes: (meshes: number[], revision: number, more: boolean, trees: TreeFxChange | null, previewed?: ReadonlySet<number> | null, appended?: ModelAppend) => void = () => {};
+  private onMeshes: (meshes: number[], revision: number, more: boolean, trees: TreeFxChange | null, previewed?: ReadonlySet<number> | null, appended?: ModelAppend, matrices?: Record<string, number[]> | null) => void = () => {};
   private onTextures: (textures: {i: number; version: string; size: number}[], paints: string[]) => void = () => {};
   private turns: Promise<unknown> = Promise.resolve();
   private past: Edits[] = [];
@@ -769,22 +769,30 @@ export class TrackEdits {
             surfaces: this.now.surfaces, trees: this.now.trees, houses: this.now.houses, walls: this.now.walls, kerbs: this.now.kerbs, stitches: this.now.stitches, aiCorrections: this.now.aiCorrections, aiLine: this.now.aiLine ?? null, aiMargins: this.now.aiMargins, treeSpacing: this.now.treeSpacing, carDensity: this.now.carDensity};
   }
 
-  undo() {
+  private applyHistory(next: Edits, preview?: (from: Placement[], to: Placement[]) => void) {
+    // Reopened history shares its items with the draft, even when it has separate list containers.
+    const sameItems = (a: object[], b: object[]) => a === b || (a.length === b.length && a.every((v, i) => v === b[i]));
+    if (preview && next.placed !== this.now.placed && sameItems(this.now.models, next.models) && sameItems(this.now.heights, next.heights))
+      preview(this.now.placed, next.placed);
+    this.apply(next);
+  }
+
+  undo(preview?: (from: Placement[], to: Placement[]) => void) {
     if (!this.canEdit()) return;
     this.joining = null;
     const last = this.past.pop();
     if (!last) return;
     this.future.push(this.edits());
-    this.apply(last);
+    this.applyHistory(last, preview);
   }
 
-  redo() {
+  redo(preview?: (from: Placement[], to: Placement[]) => void) {
     if (!this.canEdit()) return;
     this.joining = null;
     const next = this.future.pop();
     if (!next) return;
     this.past.push(this.edits());
-    this.apply(next);
+    this.applyHistory(next, preview);
   }
 
   private change(edits: Edits, join?: string, previewed?: Set<number>) {
@@ -837,7 +845,7 @@ export class TrackEdits {
   private refuse(message: string) {
     const back = this.onServer!;
     this.previewedMeshes = new Set();
-    if (back.placed !== this.now.placed) this.onMeshes([], this.revision, false, null);
+    if (back.placed !== this.now.placed) this.onMeshes([], this.revision, false, null, null, undefined, null);
     let k = this.past.length - 1;
     while (k >= 0 && !sameEdits(this.past[k], back)) k--;
     if (k >= 0) this.past = this.past.slice(0, k);
@@ -862,7 +870,7 @@ export class TrackEdits {
     // A lost reply can mean the server applied that request already. Send the complete desired state then,
     // including sections restored by Undo while waiting for the reply.
     const baseline = this.patchSupported && this.unanswered.length === 0 ? this.onServer : null;
-    const body = JSON.stringify({base: this.bound, revision: this.revision, id, patch: baseline ? true : undefined,
+    const body = JSON.stringify({base: this.bound, revision: this.revision, id, patch: baseline ? true : undefined, keep_unchanged_paints: baseline ? true : undefined,
       ...draftSections(edits, baseline, this.listPartsSupported), unanswered: this.unanswered.map(u => u.id), history: steps.change});
     this.unanswered = [...this.unanswered, {id, number}].slice(-MAX_UNANSWERED);
     this.sending = true;
@@ -893,8 +901,8 @@ export class TrackEdits {
       this.unanswered = this.unanswered.filter(u => u.number > number);
       const more = !this.isSaved();
       if (more && !previewed) this.previewedMeshes = null;  // the next pose was previewed before this correction arrived
-      this.onMeshes(d.meshes ?? [], d.revision, more, d.treefx ?? null, previewed, d.model_append);
-      this.onTextures(d.textures ?? [], edits.paints);
+      this.onMeshes(d.meshes ?? [], d.revision, more, d.treefx ?? null, previewed, d.model_append, d.model_matrices);
+      if (d.textures !== null) this.onTextures(d.textures ?? [], edits.paints);
       this.set({keptRevision: d.revision});
       if (!this.isSaved()) return void this.flush(leaving);
       if (!this.sending) this.set({save: "saved", error: null});

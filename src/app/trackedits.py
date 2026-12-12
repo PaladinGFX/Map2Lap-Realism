@@ -915,7 +915,8 @@ def save_telling(ac, name, body):
         new = s["revision"] + 1
         # All material validation/version publication happens before committing the draft. Pixel rendering belongs to GET.
         try:
-            textures = trackpaint.changed(ac, name, revision, previous_paints, paints)
+            keep_paints = patch and body.get("keep_unchanged_paints") is True and previous_paints == paints
+            textures = None if keep_paints else trackpaint.changed(ac, name, revision, previous_paints, paints)
         except ValueError as error:
             raise Invalid(str(error)) from error
         draft = {"schema": SCHEMA, "base": revision, "revision": new, "last": request, "deleted": deleted,
@@ -950,6 +951,14 @@ def save_telling(ac, name, body):
         appended = trackview.model_append(scan, objects, before, after, revision, s["revision"]) if same and previous_paints == paints else None
         answer = {"revision": new, "meshes": _meshes_between(source, scan, objects, before, after),
                   "textures": textures, "treefx": moved_trees, "history": kept, **({"model_append": appended} if appended else {})}
+        if -2 not in answer["meshes"] and -1 not in answer["meshes"]:
+            # Model instances share render buffers. A placement or height edit only needs their new matrices.
+            meshes = scan["meshes"]
+            affected = {meshes[i]["model"]["instance"] for i in answer["meshes"] if 0 <= i < len(meshes) and meshes[i].get("model")}
+            if native_change:
+                affected.update(key.rsplit("#", 1)[0] for key in native_change["trees"])
+            bindings = [m for m in scan.get("models", []) if m["id"] in affected] if affected else []
+            answer["model_matrices"] = trackmodels.view_matrices({**scan, "models": bindings}, placed, heights) if bindings else {}
         if transactional:
             migrating = not db.is_file()
             try:

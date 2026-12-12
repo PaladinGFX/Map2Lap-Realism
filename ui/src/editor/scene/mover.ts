@@ -3,7 +3,7 @@
 // place when its answer comes.
 import * as THREE from "three";
 import type {MeshInfo, Picked, TrackIndex} from "../types";
-import {nudgeVertices, STILL, type Nudge, type Placement} from "../tools/placing";
+import {between, nudgeVertices, STILL, unplaced, type Nudge, type Placement} from "../tools/placing";
 import {FLOATS_PER_VERTEX, fitSphere} from "./geometry";
 import {screenPoint, LEFT_BUTTON, LEFT_HELD, CLICK_PX} from "./pointer";
 import type {ModelDraw} from "./modelDraw";
@@ -229,6 +229,31 @@ export class ObjectMover {
     }
     if (meshes.size && grabbed.every(g => "mesh" in g)) return meshes;
   }
+
+  /** Replay the changed rigid objects at once while the server confirms the history step. */
+  previewPlacements = (from: Placement[], to: Placement[]) => {
+    const previous = new Map(from.map(p => [p.id, p])), changes = new Map<string, Nudge>();
+    const move = (a: Placement, b: Placement) => {
+      const id = a.id, at = id.lastIndexOf("#"), k = Number(id.slice(at + 1));
+      const list = this.host.data()?.objects?.[id.slice(0, at)];
+      if ((list?.parents?.[k] ?? -1) >= 0 || list?.with?.[k]?.length || this.awaitingPlacement(id) || this.dragging?.ids.includes(id)) return;
+      const n = between(a, b);
+      if (n.x || n.y || n.z || n.turn || n.scale !== 1) changes.set(id, n);
+    };
+    for (const p of to) {
+      const old = previous.get(p.id);
+      if (p !== old) move(old ?? unplaced(p.id), p);
+      previous.delete(p.id);
+    }
+    for (const p of previous.values()) move(p, unplaced(p.id));
+    this.setPlaced(from);
+    const grabbed = this.grab([...changes.keys()]);
+    if (grabbed.length) {
+      const pivots = new Map([...new Set(grabbed.map(g => g.id))].map(id => [id, this.pivotOf(id)]));
+      this.nudgeGrabbed(grabbed, pivots, id => changes.get(id)!);
+    }
+    this.setPlaced(to);
+  };
 
   /** Mesh number i came anew from the server: what is being dragged of it stays where the mouse has it. */
   followMesh(i: number) {

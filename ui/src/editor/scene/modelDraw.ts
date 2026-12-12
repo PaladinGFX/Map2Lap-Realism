@@ -154,8 +154,15 @@ export class ModelDraw {
   isNative(id: string) { return this.native.has(id); }
 
   /** Native data arrived after a drag preview: the logical root's current pose wins over that older server answer. */
-  refreshNative() {
-    for (const [id, {matrix}] of this.native) this.onNativeTransform(id + "#0", matrix);
+  refreshNative(changed?: string[]) {
+    if (!changed) {
+      for (const [id, {matrix}] of this.native) this.onNativeTransform(id + "#0", matrix);
+      return;
+    }
+    for (const key of changed) {
+      const instance = this.native.get(key.split("#")[0]);
+      if (instance) this.onNativeTransform(key, instance.matrix);
+    }
   }
 
   /** Hold a Copy source's shared images even when Revert removes its binding. Release is idempotent. */

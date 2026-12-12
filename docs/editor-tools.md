@@ -238,6 +238,8 @@ Dragging samples terrain at each pivot and preserves its clearance, without tilt
 the old-to-new terrain deformation because Save applies height edits afterwards. Outside loaded terrain the height stays.
 Wheel travel is proportional for Raise, Turn and Size. A normal notch corresponds to 10 cm, 5° or a size factor of 1.05.
 The browser places loaded rigid objects and their children immediately. After a wheel pause the draft records the pose.
+Undo and Redo replay placement changes on loaded rigid objects before the draft is confirmed. The reply supplies the
+new matrices of affected Library instances. A structural change can also require the object index.
 When model transforms arrive, the Editor compares each object’s current placement with the draft confirmed when the read started.
 A newer local placement keeps its visible pose through an older reply. Appending another instance preserves poses already on screen. Placements involving terrain edits, linked wires or incomplete geometry
 reconcile with the server. Pending drags keep their preview until canonical data arrives; failure restores the retained meshes.

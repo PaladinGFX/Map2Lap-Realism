@@ -512,6 +512,15 @@ class HistoryTest(Base):
         self.assertEqual(old, self.load())
         self.assertEqual(["e1"], trackedits.history(self.ac, self.name)["past"])
 
+    def test_acknowledged_patch_can_keep_the_current_paint_descriptors(self):
+        self.save([], patch=True, history=self.STEP)
+        old = self.load()
+        body = {"patch": True, "base": old["base"], "revision": old["revision"], "id": "pose",
+                "history": self.STEP, "keep_unchanged_paints": True, "placed": []}
+        with mock.patch.object(trackedits.trackpaint, "changed", side_effect=AssertionError("unchanged paints")):
+            reply = trackedits.save_telling(self.ac, self.name, body)
+        self.assertIsNone(reply["textures"])
+
     def test_patch_reuses_validated_model_list_until_the_store_changes(self):
         self.save([], patch=True, history=self.STEP)
         old = self.load()

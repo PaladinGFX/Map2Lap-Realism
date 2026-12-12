@@ -196,8 +196,8 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
 
   useEffect(() => {
     view.setModelPoseFilter(edits.modelPoseFilter);
-    edits.setOnMeshes((meshes, _revision, more, trees, previewed, appended) => {
-      const updated = view.refreshMeshes(meshes, more, trees, previewed, appended);
+    edits.setOnMeshes((meshes, _revision, more, trees, previewed, appended, matrices) => {
+      const updated = view.refreshMeshes(meshes, more, trees, previewed, appended, matrices);
       if (updated) {
         setRefreshes(n => n + 1);
         void updated.catch(error => setViewFailed(String(error.message ?? error))).finally(() => setRefreshes(n => n - 1));
@@ -297,8 +297,8 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
     } else if (action === "delete") remove();
     else if (action === "library") { if (editable) openModels(); }
     else if (action === "home") view.home();
-    else if (action === "undo") void edits.inTurn(() => edits.undo());
-    else if (action === "redo") void edits.inTurn(() => edits.redo());
+    else if (action === "undo") void edits.inTurn(() => edits.undo(view.mover.previewPlacements));
+    else if (action === "redo") void edits.inTurn(() => edits.redo(view.mover.previewPlacements));
     else if (action === "save") void saving.save();
     else takeUp(action.tool);
   };
@@ -331,8 +331,8 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
         {timedMode && <RecordLine stage={timedMode === "route"} name={name} edits={edits} state={state} view={view}
           disabled={!editable || saving.busy || aiLine.working} onAccept={() => { if (tool !== "ai-move") takeUp("ai-move"); view.focus(); }} />}</>}
         save={state.save} editable={editable} tool={shownTool}
-        onUndo={state.canUndo && editable ? thenView(view, () => void edits.inTurn(() => edits.undo())) : undefined}
-        onRedo={state.canRedo && editable ? thenView(view, () => void edits.inTurn(() => edits.redo())) : undefined}
+        onUndo={state.canUndo && editable ? thenView(view, () => void edits.inTurn(() => edits.undo(view.mover.previewPlacements))) : undefined}
+        onRedo={state.canRedo && editable ? thenView(view, () => void edits.inTurn(() => edits.redo(view.mover.previewPlacements))) : undefined}
         onTool={t => { takeUp(t); setNote(null); view.focus(); }} onModels={thenView(view, openModels)} />, toolsHost)}
       <Models name={name} view={view} edits={edits} replace={replaceTargets} enabled={working("model")}
         onWheel={setPlacingWheel}

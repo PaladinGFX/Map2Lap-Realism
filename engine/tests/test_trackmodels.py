@@ -162,6 +162,21 @@ class ModelWorkflowTest(Base):
         self.keep([first, copied["model"]], [source_pose, *copied["placed"]])
         self.assertEqual(1, len(trackview.index(self.ac, self.name)["model_assets"]))
 
+    def test_placement_acknowledgement_contains_only_changed_instance_matrices_including_undo(self):
+        document, binary = fixture()
+        prepared = objectlibrary.prepare("tree.glb", encode(document, binary))
+        asset = objectlibrary.add({"token": prepared["token"], "filename": "tree.glb", "name": "Tree"})["model"]
+        now = trackedits.load(self.ac, self.name)
+        models = [trackedits.model(self.ac, self.name, {"base": now["base"], "revision": now["revision"],
+                  "model": asset["id"], "at": [x, 0, 5]})["model"] for x in (20, 30)]
+        self.keep(models)
+        id_ = models[0]["id"]
+        pose = {"id": id_ + "#0", "x": 1, "y": 2, "z": 3, "turn": 45, "scale": 1.1}
+        for placed in ([pose], [], [pose]):
+            reply = self.keep(models, placed)
+            expected = trackview.index(self.ac, self.name)["model_matrices"][id_]
+            self.assertEqual(reply["model_matrices"], {id_: expected})
+
     def test_discarding_models_does_not_hide_source_height_pose_or_copy_invalidations(self):
         from test_trackheights import plateau
         document, binary = fixture(); prepared = objectlibrary.prepare("tree.glb", encode(document, binary))

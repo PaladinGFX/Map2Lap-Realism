@@ -456,25 +456,42 @@ test("turning a just-moved town sign keeps its visible angle when the older posi
   const turn = page.locator("#edit-move-set").getByLabel("Turn");
   await expect(turn).toBeEnabled();
 
-  const ready = Promise.withResolvers<void>(), releaseRead = Promise.withResolvers<void>(), releaseSave = Promise.withResolvers<void>();
-  await page.route("**/api/editor/alpha/index", async route => {
-    const response = await route.fetch(); ready.resolve(); await releaseRead.promise; await route.fulfill({response});
+  const reads: string[] = [];
+  page.on("request", r => { if (r.url().endsWith("/alpha/index")) reads.push(r.url()); });
+  const ready = Promise.withResolvers<void>(), releaseMove = Promise.withResolvers<void>();
+  await page.route("**/api/editor/alpha/edits", async route => {
+    const response = await route.fetch(); ready.resolve(); await releaseMove.promise; await route.fulfill({response});
   }, {times: 1});
   try {
     await dragMouse(page, from, {x: from.x + 45, y: from.y});
     await ready.promise;
-    await page.route("**/api/editor/alpha/edits", async route => { await releaseSave.promise; await route.continue(); }, {times: 1});
-    await canvas.dispatchEvent("wheel", {shiftKey: true, deltaY: -100});
+    const moved = await picture(page);
     await turn.fill("65");
-    await expect(turn).toHaveValue("65");
     const turned = await picture(page);
-    const received = page.waitForResponse("**/api/editor/alpha/index");
-    releaseRead.resolve(); await (await received).finished();
+    expect(turned.equals(moved)).toBe(false);
+    releaseMove.resolve(); await saved(page);
     expect((await picture(page)).equals(turned)).toBe(true);
-    releaseSave.resolve(); await saved(page);
-    expect((await picture(page)).equals(turned)).toBe(true);
-    const kept = await (await page.request.get("/api/editor/alpha/edits")).json();
-    expect(kept.placed[0].turn).toBe(65);
-    expect(Math.abs(kept.placed[0].x)).toBeGreaterThan(0.1);
-  } finally { releaseRead.resolve(); releaseSave.resolve(); }
+    // The released drag is rounded to millimetres on save. Compare the face across both orientations.
+    const points = Array.from({length: 225}, (_, i) => ({x: face.x + 45 + (i % 15 - 7) * 2, y: face.y + (Math.floor(i / 15) - 7) * 2}));
+    const movedFace = await sample(page, moved, points), turnedFace = await sample(page, turned, points);
+    const distance = (a: number[][], b: number[][]) => a.reduce((s, p, i) => s + delta(p, b[i]), 0);
+    const difference = distance(movedFace, turnedFace);
+    expect(difference).toBeGreaterThan(0);
+    for (const [key, expected] of [["Control+z", movedFace], ["Control+y", turnedFace]] as const) {
+      const release = Promise.withResolvers<void>(), saving = Promise.withResolvers<void>();
+      await page.route("**/api/editor/alpha/edits", async route => { saving.resolve(); await release.promise; await route.continue(); }, {times: 1});
+      try {
+        await canvas.focus(); await page.keyboard.press(key); await saving.promise;
+        expect(distance(await sample(page, await picture(page), points), expected)).toBeLessThan(difference / 5);
+      } finally { release.resolve(); }
+      await saved(page);
+      expect(distance(await sample(page, await picture(page), points), expected)).toBeLessThan(difference / 5);
+    }
+    expect(reads).toEqual([]);
+    const recovered = page.waitForResponse("**/api/editor/alpha/index");
+    await page.route("**/api/editor/alpha/edits", route => route.fulfill({status: 400, json: {error: "Placement refused"}}), {times: 1});
+    await canvas.focus(); await page.keyboard.press("Control+z");
+    await (await recovered).finished();
+    await expect.poll(async () => distance(await sample(page, await picture(page), points), turnedFace)).toBeLessThan(difference / 5);
+  } finally { releaseMove.resolve(); }
 });

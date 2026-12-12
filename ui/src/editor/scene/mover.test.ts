@@ -118,3 +118,13 @@ test("leaving Transform during a drag restores the tree and submits no movement"
   expect(d.moved).toHaveLength(0);
   d.mesh.geometry.dispose();
 });
+
+test("history previews a generated object's target position before its mesh is refreshed", () => {
+  const d = treeDrag();
+  const pose = {id: "tree#0", x: 8, y: 1, z: 2, turn: 0, scale: 1};
+  d.mover.previewPlacements([], [pose]);
+  expect(d.delta().toArray()).toEqual([8, 1, 2]);
+  d.mover.previewPlacements([pose], []);
+  expect(d.delta().toArray()).toEqual([0, 0, 0]);
+  d.mesh.geometry.dispose();
+});

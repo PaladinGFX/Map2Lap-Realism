@@ -845,12 +845,13 @@ export class TrackView {
 
   /** The meshes by number the server now hands out otherwise (it says which: only it knows what moves with a change), its list in that
       revision: those loaded are fetched anew. The changes aren't reckoned here: there is one reckoning, the server's, which Save uses too. */
-  refreshMeshes(meshes: number[], more = false, trees: TreeFxChange | null = null, previewed?: ReadonlySet<number> | null, appended?: ModelAppend) {
+  refreshMeshes(meshes: number[], more = false, trees: TreeFxChange | null = null, previewed?: ReadonlySet<number> | null, appended?: ModelAppend, matrices?: Record<string, number[]> | null) {
     // (the TreeFX trees an answer changed, taken only once no other change is on its way: an older answer would set back what Move
     // shows of a later notch of the wheel)
     const updates: Promise<unknown>[] = [];
+    if (matrices === null && this.data?.treefx) updates.push(this.loadTrees());
     if (trees) this.treeChanges = mergeChanges(this.treeChanges, trees);
-    if (this.treeChanges && !more) { const change = this.treeChanges; this.treeChanges = null; updates.push(this.applyTrees(change, !meshes.includes(-2))); }
+    if (this.treeChanges && !more) { const change = this.treeChanges; this.treeChanges = null; updates.push(this.applyTrees(change, matrices === undefined && !meshes.includes(-2))); }
     if (meshes.includes(-2)) {
       const pending = appended ? this.modelLayout : undefined;
       const epoch = appended ? this.modelLayoutEpoch : ++this.modelLayoutEpoch;
@@ -873,7 +874,18 @@ export class TrackView {
       this.modelLayout = update;
       updates.push(update.finally(() => { if (this.modelLayout === update) this.modelLayout = undefined; }));
     } else {
-      if (meshes.some(i => this.data?.meshes.find(m => m.i === i)?.model)) updates.push(this.refreshModelTransforms());
+      if (matrices) {
+        if (Object.keys(matrices).length) {
+          const accept = this.acceptModelPose(), epoch = this.modelLayoutEpoch, mine = this.token;
+          const apply = () => {
+            if (mine !== this.token || epoch !== this.modelLayoutEpoch) return;
+            this.modelDraw.transforms(matrices, accept);
+            this.mover.followModels(); this.selection.reframe(); this.dirty = true; this.hoverDue = true;
+          };
+          if (this.modelLayout) updates.push(this.modelLayout.then(apply));
+          else apply();
+        }
+      } else if ((matrices === null && this.data?.models?.length) || meshes.some(i => this.data?.meshes.find(m => m.i === i)?.model)) updates.push(this.refreshModelTransforms());
       if (meshes.includes(-1)) updates.push(this.syncCopies());
       const parts = this.refreshParts(meshes, more, previewed);
       if (parts) updates.push(parts);
@@ -1079,7 +1091,7 @@ export class TrackView {
       // A binding reload already brings every pose. A competing pose-only refresh would cancel it and leave insertion previews over the trees.
       const transforms = refreshTransforms && this.data?.models?.some(m => this.data?.model_assets?.[m.asset]?.native_tree && change.trees[m.id + "#0"])
         ? this.refreshModelTransforms() : undefined;
-      this.modelDraw.refreshNative();
+      this.modelDraw.refreshNative(Object.keys(change.trees));
       if (this.data) this.settlePending(this.data);
       this.ghost.settleTrees(id => !!this.treeFx.tree(id), change.gone);
       this.leaveOutTrees();

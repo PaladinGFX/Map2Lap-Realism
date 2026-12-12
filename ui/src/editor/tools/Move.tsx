@@ -74,7 +74,7 @@ function useMoveTool({name, view, edits, state, enabled, picked, onNote}: MoveAr
     setTurn: (degrees: number) => set("turn", degrees),
     setHeight: (cm: number) => set("y", cm / CM),
     setSize: (percent: number) => set("scale", percent / PERCENT),
-    reset: () => { void edits.inTurn(() => { if (targets.length && edits.canEdit()) edits.place(targets.map(unplaced)); }); },
+    reset: () => change(p => unplaced(p.id)),
     /** A notch of the wheel over the view, with those keys held: its numbers as they stand in the bar. */
     wheel: (keys: WheelKeys, notch: number) => {
       if (!ids.length) return onNote("Pick an object first: click it, Ctrl + click adds more");
