@@ -7,7 +7,7 @@ import type {Removed} from "../state/edits";
 import {alongStroke} from "../tools/deleteBrush";
 import {addSample} from "./strokeSamples";
 import {LEFT_BUTTON} from "./pointer";
-import {frameOf, removeFrame} from "./selection";
+import {frameOf, removeFrame, type ObjectFrame} from "./objectFrame";
 import {STRUCTURAL, type TrackObjects} from "./trackObjects";
 import type {TreeFxDraw} from "./treeFx";
 
@@ -46,7 +46,7 @@ export class ViewBrush {
   private onStrokeCancelled: () => void = () => {};
   private onRingMoved: (at: [number, number, number] | null) => void = () => {};
   private gone = new Set<string>();                     // left out by Delete's brush under way, not by the draft yet (showGone)
-  private marks = new Map<string, THREE.Box3Helper>();  // framed: what Delete's brush would take where its ring stands
+  private marks = new Map<string, ObjectFrame>();  // framed: what Delete's brush would take where its ring stands
   private markAt: [number, number] | null = null;      // where the ring stood when the frames were last asked for; a frame later they are
   private marksDue = false;
   private host: BrushHost;
@@ -228,17 +228,17 @@ export class ViewBrush {
     for (const [id, box] of this.marks) if (!keep.has(id)) { this.unframe(box); this.marks.delete(id); }
     for (const id of ids) {
       if (this.marks.has(id)) continue;
-      const bounds = this.host.objects.shownObjectBounds(id);
+      const bounds = this.host.objects.frameOf(id);
       if (!bounds) continue;
       const box = frameOf(this.host.scene, bounds, () => this.host.changed());
-      (box.material as THREE.LineBasicMaterial).color.set(this.brush!.colour);
+      box.material.color.set(this.brush!.colour);
       this.marks.set(id, box);
     }
     performance.clearMarks("map2lap.delete.marks");
     performance.mark("map2lap.delete.marks", {detail: {framed: this.marks.size}});
   }
 
-  private unframe(box: THREE.Box3Helper) { removeFrame(this.host.scene, box, () => this.host.changed()); }
+  private unframe(box: ObjectFrame) { removeFrame(this.host.scene, box, () => this.host.changed()); }
 
   /** Delete's brush under way: these are left out at once, those of the last call not among them come back; null: all come back.
       What the draft leaves out stays out either way. */

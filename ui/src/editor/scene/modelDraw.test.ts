@@ -369,3 +369,24 @@ test("every hay bale variant receives a light winter cover, including the offset
   }
   draw.dispose();
 });
+
+test("selection warms only the chosen library instance's opaque and blended parts", async () => {
+  const shape = new THREE.Group();
+  for (const transparent of [false, true]) {
+    shape.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 8), new THREE.MeshStandardMaterial({transparent})));
+  }
+  const scene = new THREE.Scene(), draw = new ModelDraw(scene, async () => shape);
+  await draw.sync([{id: "a", asset: "house"}, {id: "b", asset: "house"}], {house: {url: "house"}},
+    {a: new THREE.Matrix4().toArray(), b: new THREE.Matrix4().makeTranslation(15, 0, 0).toArray()});
+  draw.setTint(new Set(["b#0"])); draw.flush();
+  const opaque = scene.children.find(m => m.userData.modelBatch) as THREE.InstancedMesh;
+  const colour = new THREE.Color();
+  opaque.getColorAt(0, colour); expect(colour.equals(new THREE.Color(1, 1, 1))).toBe(true);
+  opaque.getColorAt(1, colour); expect(colour.r).toBeGreaterThan(colour.b);
+  const glass = scene.children.find(m => m !== opaque && m instanceof THREE.InstancedMesh) as THREE.InstancedMesh;
+  glass.getColorAt(0, colour); expect(colour.r).toBeGreaterThan(colour.b);
+  draw.setTint(new Set()); draw.flush();
+  opaque.getColorAt(1, colour); expect(colour.equals(new THREE.Color(1, 1, 1))).toBe(true);
+  expect(glass.parent).toBeNull();
+  draw.dispose();
+});

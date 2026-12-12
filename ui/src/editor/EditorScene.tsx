@@ -9,6 +9,7 @@ import {TrackView, type Say} from "./scene/view";
 import {PointerInfo} from "./inspector/PointerInfo";
 import {InspectorPanel} from "./inspector/Inspector";
 import {FileButtons, ToolPanel} from "./tools/ToolPanel";
+import {TrackLoading} from "./TrackLoading";
 import {EmptyWorkspace} from "./EmptyWorkspace";
 import type {SelectionRectangle} from "./scene/marquee";
 
@@ -34,6 +35,7 @@ export default function EditorScene({name, title, routeTrack, timedMode, taken, 
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<TrackView | null>(null);
+  const [previewed, setPreviewed] = useState<string | null>(null);
   const [rectangle, setRectangle] = useState<SelectionRectangle | null>(null);
   const [inspectorHost, setInspectorHost] = useState<HTMLDivElement | null>(null);
 
@@ -43,7 +45,7 @@ export default function EditorScene({name, title, routeTrack, timedMode, taken, 
     const v = new TrackView(host.current!);
     v.setSelectionRectangle(setRectangle);
     setView(v);
-    return () => { v.dispose(); setView(null); };
+    return () => { v.dispose(); setView(null); setPreviewed(null); };
   }, [hasTrack]);
 
   useEffect(() => { view?.show(visible); }, [view, visible]);
@@ -53,13 +55,16 @@ export default function EditorScene({name, title, routeTrack, timedMode, taken, 
   const trackKey = JSON.stringify([name, built]);
   const [loaded, setLoaded] = useState<string | null>(null);
   const report = useCallback<Say>((text, progress, about) => {
+    if (progress === null) setPreviewed(null);
+    else if (about?.failed !== undefined) setPreviewed(trackKey);
     setLoaded(progress === undefined && !about?.failed && name ? trackKey : null);
     onStatus(text, progress, about);
   }, [trackKey, name, onStatus]);
-  useEffect(() => {
-    if (name) void view?.open(name, report);
+  const openTrack = useCallback(() => {
+    if (name) void view?.open(name, report, () => setPreviewed(trackKey));
     else onStatus("");
-  }, [view, name, report, onStatus]);
+  }, [view, name, report, trackKey, onStatus]);
+  useEffect(openTrack, [openTrack]);
 
   return (
     <div className={styles.layout} hidden={!visible}>
@@ -70,8 +75,9 @@ export default function EditorScene({name, title, routeTrack, timedMode, taken, 
         {view && name && <PointerInfo key={trackKey} view={view} />}
       {view && name && <EditTools loaded={loaded === trackKey} routeTrack={routeTrack} key={`${name} ${built}`} name={name} title={title} timedMode={timedMode} visible={visible} taken={taken} view={view} fileHost={fileHost} savedHost={savedHost} toolsHost={toolsHost} elevationSpeed={controls.elevationSpeed}
                                   inspectorHost={inspectorHost} buildOptions={buildOptions}
-                                  reopen={() => void view.open(name, report)} onSaved={onSaved} onDelete={onDelete} />}
+                                  reopen={openTrack} onSaved={onSaved} onDelete={onDelete} />}
       </div>
+      {name && previewed !== trackKey && <TrackLoading title={title || name} />}
       <div className={styles.inspectorHost} ref={setInspectorHost}>{!name && <InspectorPanel />}</div>
       {!name && fileHost && createPortal(<FileButtons />, fileHost)}
       {!name && toolsHost && createPortal(<ToolPanel />, toolsHost)}

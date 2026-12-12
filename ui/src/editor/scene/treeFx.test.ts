@@ -158,11 +158,11 @@ test("a tree's room is its model's height and width as scaled, the rooms and the
   const box = d.bounds("trees#2")!;
   expect([box.min.toArray(), box.max.toArray()].map(v => v.map(n => Math.round(n * 100) / 100)))
     .toEqual([[4.5, 0, -0.5], [9.5, 16.8, 4.5]]);       // (4 m wide at size 1.2, width 0.9, turned 350°: 5 m across; 14 m high at 1.2)
-  expect(d.boxesOf("spruce")).toHaveLength(2);
+  expect(d.idsOf("spruce")).toHaveLength(2);
   expect(d.countOf("spruce", new Set(["trees#0"]), new Set())).toBe(1);
   expect(d.countOf("spruce", new Set(), new Set(["spruce"]))).toBe(0);
   d.leaveOut(new Set(["trees#2"]), new Set());
-  expect([d.bounds("trees#2", true), d.boxesOf("spruce").length]).toEqual([null, 1]);
+  expect([d.bounds("trees#2", true), d.idsOf("spruce").length]).toEqual([null, 1]);
   expect(d.bounds("trees#2")).not.toBeNull();
   expect(d.idOf({object: new THREE.Mesh(), instanceId: 0} as unknown as THREE.Intersection)).toBeNull();
 });
@@ -234,4 +234,19 @@ test("what Move shows is snapped as the draft says a tree: its foot to the mm, i
   const m = snapped(treeMatrix(1.23456, 0.0006, -3.3333, 89.6, 1.23456, 0.9));
   expect(m.toArray().map(v => Math.round(v * 1e6) / 1e6)).toEqual(treeMatrix(1.235, 0.001, -3.333, 90, 1.235, 0.9).toArray().map(v => Math.round(v * 1e6) / 1e6));
   expect(new THREE.Vector3(1, 0, 0).applyMatrix4(snapped(treeMatrix(0, 0, 0, 350, 1, 1))).z).toBeCloseTo(Math.sin(10 * Math.PI / 180), 6);
+});
+
+test("a tree keeps its selected tint across LODs while its batch neighbour keeps its original colour", async () => {
+  const {draw: d, scene} = draw();
+  await d.load();
+  d.setTint(new Set(["trees#2"]));
+  const mesh = batches(scene).find(m => m.count === 2)!, colour = new THREE.Color();
+  for (const distance of [10, 350]) {
+    d.follow(new THREE.Vector3(0, 0, distance));
+    mesh.getColorAt(0, colour); expect(colour.equals(new THREE.Color(1, 1, 1))).toBe(true);
+    mesh.getColorAt(1, colour); expect(colour.r).toBeGreaterThan(colour.b);
+  }
+  d.setTint(new Set());
+  mesh.getColorAt(1, colour); expect(colour.equals(new THREE.Color(1, 1, 1))).toBe(true);
+  d.dispose();
 });

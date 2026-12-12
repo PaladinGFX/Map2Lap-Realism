@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import {tintSlot} from "./objectTint";
+import type {FrameFit} from "./objectFrame";
 import {GLTFLoader} from "three/addons/loaders/GLTFLoader.js";
 import {modelEnvironment} from "./modelLighting";
 import {bindBaleSnow, bindParkedSnow} from "./parkedSnow";
@@ -10,7 +12,7 @@ interface Loaded {root: THREE.Group; bytes: number; geometryCpuBytes: number; ge
   geometries: Set<THREE.BufferGeometry>; materials: Set<THREE.Material>; textures: Set<THREE.Texture>; center: THREE.Vector3; released?: boolean}
 
 /** Referenced triangles only: unused accessor vertices must not enlarge selection or culling bounds. */
-function modelBounds(root: THREE.Group, pose?: THREE.Matrix4) {
+function modelBounds(root: THREE.Group, pose?: THREE.Matrix4, fit?: FrameFit) {
   const bounds = new THREE.Box3(), point = new THREE.Vector3();
   root.updateMatrixWorld(true);
   const world = pose && pose.clone().multiply(root.matrixWorld.clone().invert());
@@ -19,9 +21,14 @@ function modelBounds(root: THREE.Group, pose?: THREE.Matrix4) {
     if (!(node instanceof THREE.Mesh)) return;
     const position = node.geometry.getAttribute("position"), index = node.geometry.index;
     const matrix = world ? transform.multiplyMatrices(world, node.matrixWorld) : node.matrixWorld;
+    const seen = fit && index && new Set<number>();
     for (let k = 0; k < (index?.count ?? position.count); k++) {
-      point.fromBufferAttribute(position, index ? index.getX(k) : k).applyMatrix4(matrix);
+      const vertex = index ? index.getX(k) : k;
+      if (seen?.has(vertex)) continue;
+      seen?.add(vertex);
+      point.fromBufferAttribute(position, vertex).applyMatrix4(matrix);
       bounds.expandByPoint(point);
+      fit?.add(point);
     }
   });
   return bounds;
@@ -68,6 +75,18 @@ function release(asset: Loaded) {
 
 /** Asset-owned render buffers and photos, shared by all instance clones. Picking uses the same asset buffers and logical instance matrices. */
 export class ModelDraw {
+  private tinted: ReadonlySet<string> = new Set();
+
+  setTint(ids: ReadonlySet<string>) {
+    const dirty = (id: string) => {
+      const base = id.split("#")[0];
+      if (this.instances.has(base)) this.dirty.add(base);
+    };
+    for (const id of this.tinted) if (!ids.has(id)) dirty(id);
+    for (const id of ids) if (!this.tinted.has(id)) dirty(id);
+    this.tinted = ids;
+  }
+
   private assets = new Map<string, Loaded>();
   private pending = new Map<string, Promise<Loaded>>();
   private instances = new Map<string, {asset: string; root: THREE.Group}>();
@@ -232,12 +251,12 @@ export class ModelDraw {
   }
 
   /** Exact selection bounds from shared vertices, allocated only for the requested object. */
-  bounds(id: string) {
+  bounds(id: string, fit?: FrameFit) {
     const native = this.native.get(id);
-    if (native) return modelBounds(this.assets.get(native.asset)!.root, native.matrix);
+    if (native) return modelBounds(this.assets.get(native.asset)!.root, native.matrix, fit);
     const root = this.instances.get(id)?.root;
     if (!root) return null;
-    return modelBounds(root);
+    return modelBounds(root, undefined, fit);
   }
 
   /** Distance uses the asset's local bounds and current pose, independently of server mesh numbers. */
@@ -377,7 +396,10 @@ export class ModelDraw {
       const materials = Array.isArray(node.material) ? node.material : [node.material];
       if (materials.some(m => m.transparent)) {
         if (!visible) return;
-        const part = new THREE.Mesh(node.geometry, node.material); part.matrixAutoUpdate = false;
+        const part = this.tinted.has(root.userData.modelInstance + "#0")
+          ? new THREE.InstancedMesh(node.geometry, node.material, 1) : new THREE.Mesh(node.geometry, node.material);
+        if (part instanceof THREE.InstancedMesh) tintSlot(part, 0, true);
+        part.matrixAutoUpdate = false;
         part.matrix.copy(node.matrixWorld); part.receiveShadow = true; blended.push(part); return;
       }
       // (a hidden part keeps its slot as a point where it stands: no fragments, and the batch's bounds stay where its plants are)
@@ -422,11 +444,12 @@ export class ModelDraw {
     for (const key of touched) this.rebuild(key, groups.get(key), members.get(key)!);
     const moved = new Set<THREE.InstancedMesh>();
     for (const id of stay) parts.get(id)!.opaque.forEach(({key, matrix}, i) => {
-      const batch = this.batches.get(key)!; batch.setMatrixAt(this.slots.get(id)![i], matrix); moved.add(batch);
+      const batch = this.batches.get(key)!; const slot = this.slots.get(id)![i];
+      batch.setMatrixAt(slot, matrix); tintSlot(batch, slot, this.tinted.has(id + "#0")); moved.add(batch);
     });
     for (const batch of moved) { batch.instanceMatrix.needsUpdate = true; batch.computeBoundingSphere(); }
     for (const [id, own] of parts) if (this.dirty.has(id)) {
-      for (const mesh of this.blended.get(id) ?? []) this.scene.remove(mesh);
+      for (const mesh of this.blended.get(id) ?? []) { this.scene.remove(mesh); if (mesh instanceof THREE.InstancedMesh) mesh.dispose(); }
       for (const mesh of own.blended) this.scene.add(mesh);
       if (this.instances.has(id)) { this.keys.set(id, own.opaque.map(o => o.key)); this.blended.set(id, own.blended); }
       else { this.keys.delete(id); this.blended.delete(id); this.slots.delete(id); }
@@ -451,7 +474,8 @@ export class ModelDraw {
       this.scene.add(batch); this.batches.set(key, batch);
     }
     group.matrices.forEach((m, i) => batch.setMatrixAt(i, m)); batch.count = group.matrices.length;
-    group.slots.forEach(([id, part], i) => { const slots = this.slots.get(id) ?? []; slots[part] = i; this.slots.set(id, slots); });
+    group.slots.forEach(([id, part], i) => { tintSlot(batch, i, this.tinted.has(id + "#0"));
+      const slots = this.slots.get(id) ?? []; slots[part] = i; this.slots.set(id, slots); });
     batch.instanceMatrix.needsUpdate = true; batch.computeBoundingSphere();
     this.members.set(key, members);
   }
@@ -473,7 +497,7 @@ export class ModelDraw {
     for (const instance of this.instances.values()) this.scene.remove(instance.root);
     this.instances.clear(); this.native.clear();
     for (const batch of this.batches.values()) { this.scene.remove(batch); batch.dispose(); }
-    for (const parts of this.blended.values()) for (const mesh of parts) this.scene.remove(mesh);
+    for (const parts of this.blended.values()) for (const mesh of parts) { this.scene.remove(mesh); if (mesh instanceof THREE.InstancedMesh) mesh.dispose(); }
     this.batches.clear(); this.blended.clear(); this.members.clear(); this.keys.clear(); this.slots.clear(); this.dirty.clear();
     this.reserve(-this.batchBytes); this.batchBytes = 0;
     for (const asset of this.assets.values()) { release(asset); this.reserve(-asset.bytes); }

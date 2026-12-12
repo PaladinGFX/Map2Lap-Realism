@@ -1,5 +1,6 @@
 // TrackObjects, Selection, ViewBrush, PlacementGhost and ObjectMover for tests: over a half-made view (its data, byNumber, modelDraw and usedBytes, as a test sets them).
 import * as THREE from "three";
+import type {FrameFit} from "./objectFrame";
 import {Selection} from "./selection";
 import {ViewBrush, type BrushHost} from "./brush";
 import {PlacementGhost, type GhostHost} from "./ghost";
@@ -11,7 +12,7 @@ import type {TrackIndex} from "../types";
 /** The view's fields TrackObjects reads, as far as a test gave them. */
 interface Fields {
   data?: unknown; byNumber?: Map<number, THREE.Mesh>; usedBytes?: number;
-  modelDraw?: {bounds?: (id: string) => THREE.Box3 | null};
+  modelDraw?: {bounds?: (id: string, fit?: FrameFit) => THREE.Box3 | null};
   treeFx?: TreeRooms;
 }
 
@@ -22,8 +23,9 @@ export function objectsOf(view: object, belonging?: Map<string, string[]>) {
     data: () => (fields.data ?? null) as TrackIndex | null,
     mesh: i => fields.byNumber?.get(i),
     loaded: () => fields.byNumber?.values() ?? [],
-    modelBounds: base => fields.modelDraw?.bounds?.(base) ?? null,
-    trees: () => fields.treeFx ?? {bounds: () => null, boxesOf: () => [], countOf: () => 0, countTrees: () => 0, idsOf: () => []},
+    modelBounds: (base, fit) => fields.modelDraw?.bounds?.(base, fit) ?? null,
+    tintInstances: () => {},
+    trees: () => fields.treeFx ?? {bounds: () => null, countOf: () => 0, countTrees: () => 0, idsOf: () => []},
     take: bytes => { fields.usedBytes = (fields.usedBytes ?? 0) + bytes; },
     changed: () => {},
     removedChanged: () => {},

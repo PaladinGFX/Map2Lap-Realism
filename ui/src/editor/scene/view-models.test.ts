@@ -302,7 +302,7 @@ test("a second model stroke keeps only semantic metadata and downloads zero inst
 
 /** Inside a ViewBrush: its choice, where its ring stood, its frames, and what makes them. */
 interface BrushInside {
-  brush: unknown; markAt: [number, number] | null; marks: Map<string, THREE.Box3Helper>; markBrush: () => void;
+  brush: unknown; markAt: [number, number] | null; marks: Map<string, THREE.LineSegments>; markBrush: () => void;
   showGone: (ids: string[] | null) => void;
 }
 

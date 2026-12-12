@@ -2,6 +2,8 @@
 // which, and which the draft leaves out; the TreeFX trees (treeFx.ts), which have no triangles, by their rooms. A left out
 // object's triangles shrink to a point: nothing draws or hits them, the others keep their numbers.
 import * as THREE from "three";
+import {ObjectTint} from "./objectTint";
+import {FrameFit} from "./objectFrame";
 import type {MeshInfo, TrackIndex} from "../types";
 import {childrenOf, countOfSort, idsOfSorts, objectAt, objectIndex, takenAlong} from "./inspect";
 import {cutsOf, isRoadTop, isVerge, joinedCuts, type SurfaceCut} from "./surfaceCuts";
@@ -18,8 +20,7 @@ export interface Piece {
 
 /** What TrackObjects asks of the TreeFX trees (treeFx.ts): they have no triangles in the kn5, their ids are "trees#<number>". */
 export interface TreeRooms {
-  bounds(id: string, shown?: boolean): THREE.Box3 | null;
-  boxesOf(model: string): THREE.Box3[];
+  bounds(id: string, shown?: boolean, fit?: FrameFit): THREE.Box3 | null;
   countOf(model: string, ids: ReadonlySet<string>, sorts: ReadonlySet<string>): number;
   countTrees(ids: ReadonlySet<string>, sorts: ReadonlySet<string>): number;
   idsOf(model?: string): string[];
@@ -30,7 +31,8 @@ export interface ObjectHost {
   data(): TrackIndex | null;            // the track's index as the view has it now
   mesh(i: number): THREE.Mesh | undefined;      // the loaded mesh number i
   loaded(): Iterable<THREE.Mesh>;       // all loaded meshes
-  modelBounds(base: string): THREE.Box3 | null;  // the room an imported model's instance takes, null for none
+  modelBounds(base: string, fit?: FrameFit): THREE.Box3 | null;  // the room an imported model's instance takes, null for none
+  tintInstances(ids: ReadonlySet<string>): void;
   trees(): TreeRooms;                   // the TreeFX trees: rooms and counts by id and model
   take(bytes: number): void;            // memory a mesh's copy of its indices takes
   changed(): void;                      // what is shown changed: drawn again, what the mouse points at looked at again
@@ -39,6 +41,7 @@ export interface ObjectHost {
 
 /** The objects of the track a view shows and what of them is left out. clear() forgets them. */
 export class TrackObjects {
+  private tint = new ObjectTint();
   private countListeners = new Set<() => void>();
   private countVersion = 0;
   subscribeCounts = (listener: () => void) => { this.countListeners.add(listener); return () => { this.countListeners.delete(listener); }; };
@@ -275,12 +278,18 @@ export class TrackObjects {
   }
 
   /** All triangles of a listed object and what belongs to it; none for another (a TreeFX tree has none). */
-  piecesOf(id: string, withChildren = true): Piece[] {
+  piecesOf(id: string, withChildren: boolean | "owned" = true): Piece[] {
     const at = id.lastIndexOf("#"), base = id.slice(0, at), number = Number(id.slice(at + 1));
-    const listed = this.host.data()?.objects?.[base]?.faces[number];
+    const list = this.host.data()?.objects?.[base];
+    const listed = list?.faces[number];
     if (!listed) return [];
-    return [...listed.map(([mesh, from, count]) => ({mesh, from, end: from + count})),
-            ...(withChildren ? (this.belonging.get(id) ?? []).flatMap(child => this.piecesOf(child)) : [])];
+    const pieces = listed.map(([mesh, from, count]) => ({mesh, from, end: from + count}));
+    if (withChildren) for (const child of this.belonging.get(id) ?? []) {
+      // A linked wire moves with its pole, but has its own frame and selection tint.
+      if (withChildren === "owned" && list.with?.[number]?.includes(child)) continue;
+      pieces.push(...this.piecesOf(child, withChildren));
+    }
+    return pieces;
   }
 
   /** An object left out of, or back in the meshes loaded. */
@@ -306,15 +315,25 @@ export class TrackObjects {
     if (!out) mesh.geometry.boundsTree?.refit();
   }
 
-  /** The room each listed object of a sort (by its own triangles: a pole's frame not round its wires), or each tree of a model,
-      takes that is shown now. */
-  listedOf(sort: string) {
-    const boxes: THREE.Box3[] = [];
-    for (const id of idsOfSorts(this.host.data()!.objects, new Set([sort]))) {
-      const box = this.shownObjectBounds(id);
-      if (box) boxes.push(box);
+  /** Members of a marked sort, including native tree placements. */
+  idsOfSort(sort: string) {
+    return idsOfSorts(this.host.data()!.objects, new Set([sort])).concat(this.treesOfModel(sort));
+  }
+
+  /** Apply the same selection to listed face ranges and the renderers' instance slots. */
+  tintSelected(ids: Set<string>) {
+    this.host.tintInstances(ids);
+    const pieces: Piece[] = [];
+    for (const id of ids) if (!id.startsWith(TREES) && !this.removedIds.has(id)) {
+      for (const piece of this.piecesOf(id, "owned")) pieces.push(piece);
     }
-    return boxes.concat(this.host.trees().boxesOf(sort));
+    this.tint.set(pieces, this.host.mesh);
+  }
+
+  /** The corner frame of the object's visible parts, in their current pose. */
+  frameOf(id: string) {
+    const fit = new FrameFit(), bounds = this.shownObjectBounds(id, fit);
+    return bounds && !bounds.isEmpty() ? fit.matrix(bounds) : null;
   }
 
   /** The TreeFX trees of a model shown now (Replace takes them). */
@@ -338,21 +357,31 @@ export class TrackObjects {
   }
 
   /** The room an object takes that is shown now, null when it is left out or not loaded. */
-  shownObjectBounds(id: string) {
+  shownObjectBounds(id: string, fit?: FrameFit) {
     if (this.removedIds.has(id)) return null;
-    if (id.startsWith(TREES)) return this.host.trees().bounds(id, true);
-    return this.host.modelBounds(id.split("#")[0]) ?? this.shownBounds(this.piecesOf(id));
+    if (id.startsWith(TREES)) return this.host.trees().bounds(id, true, fit);
+    return this.host.modelBounds(id.split("#")[0], fit) ?? this.shownBounds(this.piecesOf(id, "owned"), fit);
   }
 
   /** The room the pieces take that are loaded and not left out, or null. */
-  shownBounds(pieces: Piece[]) {
+  shownBounds(pieces: Piece[], fit?: FrameFit) {
     const box = new THREE.Box3(), corner = new THREE.Vector3();
     for (const {mesh, from, end} of pieces) {
       const part = this.host.mesh(mesh);
       const now = part?.geometry.getIndex()!.array as Uint16Array | undefined;
-      if (!part || !now || from >= end || now[from * 3] === now[from * 3 + 1]) continue;     // (left out: shrunk to a point)
-      const position = part.geometry.getAttribute("position");
-      for (let k = from * 3; k < end * 3; k++) box.expandByPoint(corner.fromBufferAttribute(position, now[k]));
+      if (!part || !now) continue;
+      const position = part.geometry.getAttribute("position"), seen = fit && new Set<number>();
+      for (let k = from * 3; k < end * 3; k += 3) {
+        if (now[k] === now[k + 1] || now[k] === now[k + 2] || now[k + 1] === now[k + 2]) continue;
+        for (let c = k; c < k + 3; c++) {
+          const index = now[c];
+          if (seen?.has(index)) continue;
+          seen?.add(index);
+          corner.fromBufferAttribute(position, index);
+          box.expandByPoint(corner);
+          fit?.add(corner);
+        }
+      }
     }
     return box.isEmpty() ? null : box;
   }

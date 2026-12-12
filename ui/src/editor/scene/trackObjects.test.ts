@@ -95,12 +95,12 @@ test("a deleted house takes its sign along, in a mesh shown now and one that loa
 
 test("a TreeFX tree's room, its model's rooms and count come from the trees, left out by the draft as other objects", () => {
   const room = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(1, 14, 1));
-  const treeFx = {bounds: (id: string) => id === "trees#3" ? room : null, boxesOf: (model: string) => model === "spruce" ? [room] : [],
+  const treeFx = {bounds: (id: string) => id === "trees#3" ? room : null, idsOf: (model: string) => model === "spruce" ? ["trees#3"] : [],
                   countOf: (model: string, ids: ReadonlySet<string>) => model === "spruce" && !ids.has("trees#3") ? 1 : 0};
   const objects = objectsOf({data: {meshes: [], objects: {}}, treeFx});
   expect(objects.boundsOf("trees#3")).toBe(room);
   expect(objects.boundsOf("trees#4").isEmpty()).toBe(true);
-  expect(objects.listedOf("spruce")).toEqual([room]);
+  expect(objects.idsOfSort("spruce")).toEqual(["trees#3"]);
   expect([objects.countOfListed("spruce", [], []), objects.countOfListed("spruce", ["trees#3"], [])]).toEqual([1, 0]);
   expect(objects.shownObjectBounds("trees#3")).toBe(room);
   objects.setRemoved(["trees#3"]);
@@ -123,4 +123,32 @@ test("ground triangles brought back are found by the mouse again, though its ray
   geometry.boundsTree!.refit();
   objects.setWallHidden([]);
   expect(hits()).toBe(1);
+});
+
+test("a pole's frame and tint stop at its crossarm even when moving the pole also takes a wire", () => {
+  const pole = new THREE.Mesh(new THREE.BoxGeometry(1, 8, 1));
+  const wire = new THREE.Mesh(new THREE.BoxGeometry(40, 0.1, 0.1).translate(20, 4, 0));
+  const data = {objects: {tile: {kinds: ["power pole", "power line"], parents: [-1, -1], with: {0: ["tile#1"]},
+    faces: [[[0, 0, 12]], [[1, 0, 12]]]}}};
+  const objects = objectsOf({data, byNumber: new Map([[0, pole], [1, wire]])});
+  objects.index(data.objects as never);
+  const size = new THREE.Vector3().setFromMatrixScale(objects.frameOf("tile#0")!).multiplyScalar(2);
+  expect(size.x).toBeCloseTo(1);
+  expect(size.z).toBeCloseTo(1);
+  objects.tintSelected(new Set(["tile#0"]));
+  expect(wire.children.length).toBe(0);
+  expect(objects.withMembers(["tile#0"]).has("tile#1")).toBe(true);
+});
+
+test("collapsed faces inside a loaded object do not pull its visible frame toward another object's vertex", () => {
+  const geo = new THREE.BoxGeometry(2, 6, 8).translate(30, 0, 0);
+  const position = geo.getAttribute("position");
+  const extra = position.count;
+  geo.setAttribute("position", new THREE.Float32BufferAttribute([...position.array, -80, 1, 0], 3));
+  geo.setIndex([extra, extra, extra, ...geo.index!.array]);
+  const data = {objects: {tile: {kinds: ["house"], parents: [-1], faces: [[[0, 0, 13]]]}}};
+  const objects = objectsOf({data, byNumber: new Map([[0, new THREE.Mesh(geo)]])});
+  const frame = objects.frameOf("tile#0");
+  expect(frame).not.toBeNull();
+  expect(new THREE.Vector3().setFromMatrixPosition(frame!).toArray()).toEqual([30, 0, 0]);
 });

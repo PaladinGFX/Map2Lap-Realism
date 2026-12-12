@@ -8,6 +8,7 @@ import {ErrorBoundary} from "./components/ErrorBoundary";
 import {InstallationToast} from "./components/InstallationToast";
 import {ToastHost} from "./components/Toasts";
 import {useToasts} from "./components/toastStore";
+import {TrackLoading} from "./editor/TrackLoading";
 import {loadingToast} from "./editor/editorToasts";
 import type {Say} from "./editor/scene/view";
 import {installationNotice, type InstallationTarget} from "./components/installationNotice";
@@ -434,7 +435,7 @@ export function App() {
         </aside>}
         {editorSeen && (
           <ErrorBoundary message="The 3D view could not start">
-            <Suspense fallback={null}>
+            <Suspense fallback={tab === "edit" && editing ? <TrackLoading title={editing.title} workspace /> : null}>
               <EditorScene routeTrack={!!editing && editing.kind !== "area"} name={shownEditTrack} title={editing?.title ?? ""} timedMode={timedMode(editing?.kind, editing?.ab_timing)}
                            taken={tracks.filter(t => t !== editing).map(t => t.title)}
                            built={editing?.built ?? null} buildOptions={editing} visible={tab === "edit"} controls={controls} fileHost={fileHost} savedHost={savedHost} toolsHost={toolsHost}

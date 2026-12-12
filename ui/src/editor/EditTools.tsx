@@ -130,7 +130,8 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
   }});
   const painting = usePaint(name, edits, view);
   const walls = useWalls(name, edits);
-  const wallIds = (tool === "select" || tool === "move") && editable ? view.objects.wallIds((picked?.all ?? []).map(p => p.id)) : [];
+  const selectedWalls = (p: Picked | null) => editable && p?.id ? view.objects.wallIds(p.all.map(object => object.id)) : [];
+  const wallIds = tool === "select" || tool === "move" ? selectedWalls(picked) : [];
   const wallSettings = state.walls.find(w => w.id === (picked?.id ?? wallIds[0]));
   const surface = selection.surface;
   const materials = surface?.materials ?? (surface ? [surface.material] : []);
@@ -253,6 +254,12 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
   const editSelection = (p: Picked | null) => {
     const house = editable && p?.id ? view.objects.houseOf(p.id) : null;
     if (house) { setMenu(null); setHouseId(house); return true; }
+    if (selectedWalls(p).length) {
+      setMenu(null);
+      if (tool !== "select" && tool !== "move") switchTo("select");
+      setMaterialOpen(true);
+      return true;
+    }
     const surface = p?.surface;
     if (!surface || (surface.face !== undefined && !surface.verge && !surface.roadTop)) return false;
     setMenu(null);
@@ -278,7 +285,7 @@ export function EditTools({name, title, routeTrack, loaded, timedMode, visible, 
   const placing = {wheel: (keys: WheelKeys, by: number) => placingWheel.current(keys, by), takesWheel: true};
   const lineController = {...aiLine.controller, click: editable && state.aiMargins.length ? hints.click : undefined};
   const controllers: ToolControllers = {
-    edit: {click: p => { if (!editSelection(p)) setNote("Click a generated house or an editable surface."); }},
+    edit: {click: p => { if (!editSelection(p)) setNote("Click a generated house, wall or editable surface."); }},
     select: select.controller, camera: camera.controller, smooth: band.controller, separate: separation.controller, bank: banking.controller, kerb: kerbs.controller,
     stitch: stitch.controller, "ai-move": lineController, "ai-redraw": lineController, "ai-margin": hints,
     "ai-corner": hints, "ai-braking": hints, "ai-speed-limit": hints, elevation: elevation.controller, move: move.controller, delete: remover.controller,

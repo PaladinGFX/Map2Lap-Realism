@@ -5,6 +5,8 @@
 // The track's trees come once when it opens (load); after that each answer of the draft names only the trees it changed (apply):
 // a tree that stays in its cell gets its slot rewritten, one that leaves or joins a cell only has those two batches built anew.
 import * as THREE from "three";
+import {tintSlot} from "./objectTint";
+import {boxMatrix, type FrameFit} from "./objectFrame";
 import type {TreeFxChange, TreeFxTree} from "../types";
 import {bindSeason, hiddenSeasonFoliage, seasonNumber} from "./seasons";
 import type {Season} from "./weather";
@@ -101,6 +103,18 @@ const MATRIX_BYTES = 16 * 4 * 2;        // (a slot's matrix, on the CPU and uplo
 
 /** The trees drawn in a scene. load() takes the track's, apply() what the draft changed, dispose() lets them go. */
 export class TreeFxDraw {
+  private tinted: ReadonlySet<string> = new Set();
+
+  setTint(ids: ReadonlySet<string>) {
+    const update = (id: string, selected: boolean) => {
+      const slot = this.slots.get(id);
+      if (slot) for (const mesh of slot[0].meshes) tintSlot(mesh, slot[1], selected);
+    };
+    for (const id of this.tinted) if (!ids.has(id)) update(id, false);
+    for (const id of ids) if (!this.tinted.has(id)) update(id, true);
+    this.tinted = ids;
+  }
+
   private season = {value: 1};
 
   setSeason(season: Season) {
@@ -281,7 +295,7 @@ export class TreeFxDraw {
       batch.members.forEach((id, slot) => {
         this.slots.set(id, [batch, slot]);
         this.place(id, matrix);
-        for (const mesh of batch.meshes) mesh.setMatrixAt(slot, matrix);
+        for (const mesh of batch.meshes) { mesh.setMatrixAt(slot, matrix); tintSlot(mesh, slot, this.tinted.has(id)); }
       });
       for (const mesh of batch.meshes) { mesh.computeBoundingSphere(); this.scene.add(mesh); }
       batch.lod = -2;                   // (follow sets its LOD and shows it)
@@ -424,12 +438,14 @@ export class TreeFxDraw {
   }
 
   /** The room a tree takes as drawn (its model's height and width, as turned), null for none; shown: null too while it is left out. */
-  bounds(id: string, shown = false) {
+  bounds(id: string, shown = false, fit?: FrameFit) {
     if (!this.trees.has(id) || (shown && this.out.has(id))) return null;
     const model = this.models.get(this.trees.get(id)!.model);
     if (!model) return null;
     const r = model.width / 2;
-    return new THREE.Box3(new THREE.Vector3(-r, 0, -r), new THREE.Vector3(r, model.height, r)).applyMatrix4(this.matrixOf(id));
+    const box = new THREE.Box3(new THREE.Vector3(-r, 0, -r), new THREE.Vector3(r, model.height, r)), pose = this.matrixOf(id);
+    if (fit) fit.placed = pose.clone().multiply(boxMatrix(box));
+    return box.applyMatrix4(pose);
   }
 
   /** The feet of the trees whose foot lies in the box from x0, z0 to x1, z1, where they stand as drawn (Move's too), with their
@@ -448,13 +464,6 @@ export class TreeFxDraw {
       }
     }
     return found;
-  }
-
-  /** The rooms of the trees of a model shown now. */
-  boxesOf(model: string) {
-    const boxes: THREE.Box3[] = [];
-    for (const [id, tree] of this.trees) if (tree.model === model) { const box = this.bounds(id, true); if (box) boxes.push(box); }
-    return boxes;
   }
 
   /** The ids of the trees of a model shown now. */

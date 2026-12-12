@@ -1,6 +1,7 @@
 // What the 3D view draws, down to the pixel: a road texture of four fields (server.py's ROAD_FIELDS) tells from a pixel's colour
 // which part of the image lies there, so a mirrored or turned texture can't pass; the rest against known colours and references.
 import {join} from "node:path";
+import {findCar} from "./edit-helpers";
 import type {Page} from "@playwright/test";
 import {centre, dragMouse, expect, openEditor as loadEditor, scene, stillView, test} from "./fixtures";
 
@@ -134,6 +135,24 @@ test("a tree shows where the mouse finds one, and through its empty parts lies w
   const tolerated = Math.ceil(asked.length * 0.04);
   expect(tree.length - both.length, "the mouse found a tree on an empty pixel").toBeLessThanOrEqual(tolerated);
   expect(drawn.length - both.length, "a drawn tree the mouse does not find").toBeLessThanOrEqual(tolerated);
+});
+
+test("selecting a parked car warms its surface and clearing the selection restores its colour", async ({page, backend}) => {
+  await backend.post("/__test/rebuild", {name: "alpha", title: "Alpha Test", car: "listed", trees: false});
+  await openEditor(page);
+  const at = await findCar(page);
+  const clip = {x: Math.floor(at.x), y: Math.floor(at.y), width: 1, height: 1};
+  const sample = async () => (await picture(page, await page.screenshot({clip})))(0, 0);
+  await page.mouse.move(AWAY.x, AWAY.y);
+  const before = await sample();
+  await page.mouse.click(at.x, at.y);
+  await page.mouse.move(AWAY.x, AWAY.y);
+  await expect.poll(async () => {
+    const [red, , blue] = await sample();
+    return red - blue;
+  }).toBeGreaterThan(before[0] - before[2]);
+  await page.keyboard.press("Escape");
+  await expect.poll(sample).toEqual(before);
 });
 
 test("reference views: the track looks as it did", async ({page}) => {

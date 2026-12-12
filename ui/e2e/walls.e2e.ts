@@ -50,6 +50,27 @@ test("wall Transform opens cap controls from the selection, T and context menu, 
   await expect(panel.getByLabel("Top offset")).toHaveValue("-50");
 });
 
+test("right-click Edit opens Textures for the selected wall sections", async ({page, backend}) => {
+  await backend.post("/__test/rebuild", {name: "alpha", title: "Alpha Test", trees: false, walls: true});
+  await openEditor(page);
+  const wall = await findTitled(page, "Retaining wall", 320);
+  await page.mouse.click(wall.x, wall.y);
+  await page.mouse.click(wall.x, wall.y, {button: "right"});
+  await page.getByRole("menuitem", {name: "Edit…", exact: true}).click();
+  const library = page.getByRole("dialog", {name: "Asset library"});
+  const textures = library.getByRole("tabpanel", {name: "Textures"});
+  await expect(textures).toContainText("Retaining wall (whole wall)");
+  await page.keyboard.press("Escape");
+
+  const parapet = await findTitled(page, "Parapet wall", 320);
+  await page.keyboard.down("Control");
+  await page.mouse.click(parapet.x, parapet.y);
+  await page.keyboard.up("Control");
+  await page.mouse.click(wall.x, wall.y, {button: "right"});
+  await page.getByRole("menuitem", {name: "Edit…", exact: true}).click();
+  await expect(textures).toContainText("2 walls (whole wall)");
+});
+
 test("retaining-wall height and texture use one object, survive Undo and reload, and save", async ({page, backend}) => {
   await backend.post("/__test/rebuild", {name: "alpha", title: "Alpha Test", trees: false, walls: true});
   await openEditor(page);

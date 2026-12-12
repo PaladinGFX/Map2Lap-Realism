@@ -6,6 +6,31 @@ const gate = () => {
   return {waiting, release};
 };
 
+test("the track placeholder appears before the 3D module loads and lifts on the first preview", async ({page}) => {
+  const scripts = gate(), index = gate(), textures = gate();
+  await page.goto("/");
+  await page.getByTestId("nav-editor").waitFor();
+  await page.route("**/*.js", async route => { await scripts.waiting; await route.continue(); });
+  await page.route("**/alpha/index", async route => { await index.waiting; await route.continue(); });
+  await page.route("**/alpha/texture/*", async route => { await textures.waiting; await route.continue(); });
+  const preview = page.getByRole("status", {name: "Opening track"});
+  try {
+    await page.getByTestId("nav-editor").click();
+    await page.locator("#edit-track").selectOption("alpha");
+    await expect(preview).toContainText("Alpha Test");
+    await expect(page.locator("#scene canvas")).toHaveCount(0);
+    scripts.release();
+    await expect(page.locator("#scene canvas")).toBeVisible();
+    await expect(preview).toBeVisible();
+    await preview.screenshot({path: test.info().outputPath("opening-track.png"), animations: "disabled"});
+    index.release();
+    await expect(preview).toBeHidden();
+    await expect(page.getByRole("progressbar", {name: "Loading track"})).toBeVisible();
+    textures.release();
+    await expect(page.locator("#edit-status")).toHaveText(/parts loaded/);
+  } finally { scripts.release(); index.release(); textures.release(); }
+});
+
 test("one loading bar covers reading, parts, textures and selection preparation", async ({page}) => {
   const index = gate(), textures = gate(), selection = gate();
   await page.route("**/alpha/index", async route => { await index.waiting; await route.continue(); });
@@ -34,24 +59,30 @@ test("one loading bar covers reading, parts, textures and selection preparation"
 });
 
 test("an old preparation cannot put the bar back after another track finishes", async ({page}) => {
-  const selection = gate();
+  const selection = gate(), nextIndex = gate();
+  const preview = page.getByRole("status", {name: "Opening track"});
   let started!: () => void;
   const arrived = new Promise<void>(resolve => { started = resolve; });
   await page.route("**/alpha/surface/prepare?*", async route => { started(); await selection.waiting; await route.continue(); });
+  await page.route("**/beta/index", async route => { await nextIndex.waiting; await route.continue(); });
   try {
     await page.goto("/");
     await page.getByTestId("nav-editor").click();
     await page.locator("#edit-track").selectOption("alpha");
     await arrived;
+    await expect(preview).toBeHidden();
     await page.locator("#edit-track").selectOption("beta");
+    await expect(preview).toContainText("Beta Test");
+    nextIndex.release();
     await expect(page.locator("#edit-status")).toHaveText(/parts loaded/);
     selection.release();
     await expect(page.getByRole("progressbar", {name: "Loading track"})).toBeHidden();
     await expect(page.locator("#edit-track")).toHaveValue("beta");
     await page.locator("#edit-track").selectOption("");
     await expect(page.locator("#edit-status")).toHaveText("");
+    await expect(preview).toBeHidden();
     await expect(page.getByRole("progressbar", {name: "Loading track"})).toBeHidden();
-  } finally { selection.release(); }
+  } finally { selection.release(); nextIndex.release(); }
 });
 
 test("a loading error ends the bar and keeps its explanation", async ({page}) => {
@@ -60,6 +91,7 @@ test("a loading error ends the bar and keeps its explanation", async ({page}) =>
   await page.getByTestId("nav-editor").click();
   await page.locator("#edit-track").selectOption("alpha");
   await expect(page.locator("#edit-status")).toHaveText("Could not load this track: The track changed");
+  await expect(page.getByRole("status", {name: "Opening track"})).toBeHidden();
   await expect(page.getByRole("progressbar", {name: "Loading track"})).toBeHidden();
 });
 

@@ -88,6 +88,8 @@ estimates RAM/GPU use, excluding some browser overhead, and prevents additional 
 distance to avoid overview holes. In Multiplayer this includes the painted ground regions and finished decks of an
 installed KN5. They also supply the surface under the camera and the pivot when orbiting. Other objects keep their distances.
 
+Opening an Editor track shows the workspace’s contour map and the track title while the 3D module loads. The first frame with track geometry reveals the viewport, even while textures and selection data are still loading.
+
 Loading progress counts completed mesh/texture/selection-preparation tasks, not remaining time. The Inspector reuses its tree and parked-car counts across progress updates. Changes to the object index, TreeFX stock or visibility edits refresh the counts. The initial scan and Save
 use indeterminate bars. A first opening prepares reusable ground-selection data. Toasts report loading, failures and
 recovery actions; build errors stay in the status/log, dialog errors inside their dialog.

@@ -7,30 +7,12 @@ import {isVerge, isRoadTop} from "./surfaceCuts";
 import {groundTile, type SurfacePoint} from "./surfaces";
 import {idsOfSorts, kindName, sortOf} from "./inspect";
 import type {TrackObjects} from "./trackObjects";
+import {boxMatrix, frameOf, markedFrames, removeFrame, type ObjectFrame} from "./objectFrame";
 
-const PICKED_COLOUR = "#ffd21f";
 const MARK_EVERY_MS = 300;          // the frames of a marked sort follow meshes loading at most this often
-const BOX_EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6],
-                   [3, 7]];         // (a box's 12 edges by their corners' numbers: bits x 1, y 2, z 4)
 // what the build lists (src/track/objectlist.py, LISTED): an older track's can't be picked yet
 const IN_THE_LIST = /^(?!.*_sub_).*(_cars_|_bld|_props_|_wire_|_pylon_|_rocks_|_fence|_fuel_|_signs_|_pool_|_play_|_sport_|_graves_|_tower_|_fountain_)/;
 export const ROAD = /^(?:1ROAD_(?:ground|deck|stitch|stitchcut)|1WALL_deck_con|nocol_(?:road|stitch|stitchcut))_/;    // Driving surfaces and their asphalt skins can mark a road region.
-
-/** A frame around bounds in scene, seen through what stands before it; changed hears that the view is to be drawn again. */
-export function frameOf(scene: THREE.Scene, bounds: THREE.Box3, changed: () => void) {
-  const box = new THREE.Box3Helper(bounds, new THREE.Color(PICKED_COLOUR));
-  (box.material as THREE.LineBasicMaterial).depthTest = false;
-  scene.add(box);
-  changed();
-  return box;
-}
-
-/** A frame of frameOf taken out of scene again. */
-export function removeFrame(scene: THREE.Scene, box: THREE.Box3Helper, changed: () => void) {
-  scene.remove(box);
-  box.dispose();
-  changed();
-}
 
 /** What Selection needs of the view it serves. */
 export interface SelectionHost {
@@ -44,9 +26,10 @@ export interface SelectionHost {
 
 /** What is picked in a view, and the frames of a marked sort. clear() forgets the picks. */
 export class Selection {
-  private picks = new Map<string, {box: THREE.Box3Helper; picked: Picked}>();   // (by id, as they were picked, each with its frame)
+  private picks = new Map<string, {box: ObjectFrame; picked: Picked}>();   // (by id, as they were picked, each with its frame)
   private marked: Marked | Marked[] | null = null;
-  private markedLines: THREE.LineSegments | null = null;
+  private markedIds = new Set<string>();
+  private markedLines: ObjectFrame | null = null;
   private markDue = false;              // (meshes loaded since the frames were drawn)
   private lastMark = 0;
   private markEvery = MARK_EVERY_MS;
@@ -121,7 +104,8 @@ export class Selection {
                             inspection: {hovered, revision: data.revision,
                               texture: data.textures.findIndex(t => t.name === hovered.texture),
                               listed: !!id && !!data.objects[id.slice(0, id.lastIndexOf("#"))]}};
-    if (id && bounds) this.picks.set(id, {box: this.picks.get(id)?.box ?? this.frameOf(bounds), picked});
+    if (id && bounds) this.picks.set(id, {box: this.picks.get(id)?.box ?? this.frameOf(id, bounds), picked});
+    this.tint();
     picked.all = this.allPicked();
     this.onPick(picked);
     return picked;
@@ -153,8 +137,9 @@ export class Selection {
         position: centre.toArray() as [number, number, number], left: true, road: null, all: [], adding, whole: false,
         ...(hovered ? {inspection: {hovered, revision: data.revision,
           texture: data.textures.findIndex(t => t.name === hovered.texture), listed: !!list}} : {})};
-      this.picks.set(id, {box: this.picks.get(id)?.box ?? this.frameOf(bounds), picked: last});
+      this.picks.set(id, {box: this.picks.get(id)?.box ?? this.frameOf(id, bounds), picked: last});
     }
+    this.tint();
     last ??= [...this.picks.values()].at(-1)?.picked ?? null;
     if (last) last.all = this.allPicked();
     this.onPick(last);
@@ -211,6 +196,7 @@ export class Selection {
     const removed = this.picks.get(id)!.picked;
     this.removeFrame(this.picks.get(id)!.box);
     this.picks.delete(id);
+    this.tint();
     const last = [...this.picks.values()].at(-1)?.picked ?? null;
     if (last) last.all = this.allPicked();
     const result = last ? {...last, adding, whole: false} : adding ? {...removed, id: null, kind: "", all: [], adding, whole: false, surface: undefined} : null;
@@ -226,15 +212,21 @@ export class Selection {
   /** The frames of what is picked round it as it stands now. */
   reframe() {
     for (const [id, {box}] of this.picks) {
-      const bounds = this.host.objects.boundsOf(id);
-      if (!bounds.isEmpty()) box.box.copy(bounds);
+      const frame = this.host.objects.frameOf(id);
+      box.visible = !!frame;
+      if (frame) { box.matrix.copy(frame); box.matrixWorldNeedsUpdate = true; }
     }
+    if (this.marked) this.markDue = true;
+    else if (this.picks.size) this.tint();
   }
+
+  private tint() { this.host.objects.tintSelected(new Set([...this.markedIds, ...this.picks.keys()])); }
 
   /** Nothing is picked any more, in the view. */
   forget() {
     for (const {box} of this.picks.values()) this.removeFrame(box);
     this.picks.clear();
+    this.tint();
   }
 
   /** Every object of a sort the view shows gets a frame (a listed object's sort or a tree's model), null: none. */
@@ -250,13 +242,14 @@ export class Selection {
 
   /** Meshes loaded or changed: the frames of a marked sort anew with the next follow. */
   markLater() {
-    if (this.marked) this.markDue = true;
+    if (this.marked || this.picks.size) this.markDue = true;
   }
 
   /** Each frame drawn (now: its time): the frames of a marked sort follow what loaded, at most a quarter of the time. */
   follow(now: number) {
     if (!this.markDue || now - this.lastMark < this.markEvery) return;
     const from = performance.now();
+    this.reframe();
     this.frameMarked();
     this.lastMark = now;      // (a long track's frames take long: at most a quarter of the time while meshes load)
     this.markEvery = Math.max(MARK_EVERY_MS, 4 * (performance.now() - from));
@@ -272,25 +265,23 @@ export class Selection {
       this.markedLines = null;
     }
     this.host.changed();
-    if (!this.marked || !this.host.data()) return;
+    this.markedIds.clear();
+    if (!this.marked || !this.host.data()) { this.tint(); return; }
     const groups = Array.isArray(this.marked) ? this.marked : [this.marked];
-    const boxes = groups.flatMap(group => this.host.objects.listedOf(group.sort));
-    const points = new Float32Array(boxes.length * 24 * 3), corner = new THREE.Vector3();
-    boxes.forEach((box, b) => {
-      BOX_EDGES.forEach(([p, q], e) => {
-        for (const [k, c] of [p, q].entries()) {
-          corner.set(c & 1 ? box.max.x : box.min.x, c & 2 ? box.max.y : box.min.y, c & 4 ? box.max.z : box.min.z);
-          corner.toArray(points, (b * 24 + e * 2 + k) * 3);
-        }
-      });
-    });
-    const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(points, 3));
-    this.markedLines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({color: PICKED_COLOUR, depthTest: false}));
-    this.markedLines.renderOrder = 1;
+    const frames: THREE.Matrix4[] = [];
+    for (const group of groups) for (const id of this.host.objects.idsOfSort(group.sort)) {
+      const frame = this.host.objects.frameOf(id);
+      if (frame) { frames.push(frame); this.markedIds.add(id); }
+    }
+    this.tint();
+    if (!frames.length) return;
+    this.markedLines = markedFrames(frames);
     this.host.scene.add(this.markedLines);
   }
 
-  private frameOf(bounds: THREE.Box3) { return frameOf(this.host.scene, bounds, () => this.host.changed()); }
+  private frameOf(id: string, bounds: THREE.Box3) {
+    return frameOf(this.host.scene, this.host.objects.frameOf(id) ?? boxMatrix(bounds), () => this.host.changed());
+  }
 
-  private removeFrame(box: THREE.Box3Helper) { removeFrame(this.host.scene, box, () => this.host.changed()); }
+  private removeFrame(box: ObjectFrame) { removeFrame(this.host.scene, box, () => this.host.changed()); }
 }

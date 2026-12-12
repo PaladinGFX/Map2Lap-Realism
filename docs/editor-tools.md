@@ -196,6 +196,9 @@ or the next Race with opponents refreshes stale hints from the saved recipe.
 
 ## Selection and Inspector
 
+Short gold corner marks follow the object's smallest enclosing upright footprint. The selected surfaces take a light warm tint.
+A building includes its attached doors and signs. A power pole and its wires each have their own visual selection.
+
 The Inspector has a fixed width and Selection, Properties and Details tabs. Selection stays pinned while Under pointer
 follows the mouse. Under pointer keeps the last position on the current track when the mouse crosses the sky or leaves
 the view. The collapsed panel shows the AC coordinates, route metre and latitude/longitude.
@@ -215,7 +218,7 @@ unrelated loading must not remount the controls. Build parameters describe the s
 
 ## Edit houses and surfaces
 
-**Objects → Edit (E)** opens the selected generated house or the texture library for an editable road or ground surface.
+**Objects → Edit (E)** opens the selected generated house or the texture library for selected wall sections, an editable road or a ground surface.
 With no selection, activate Edit and click the target. Right-clicking and choosing **Edit…** opens the same controls.
 **Insert (Q)** opens the object library.
 

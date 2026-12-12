@@ -1,0 +1,13 @@
+.screen { z-index: 1; display: grid; align-items: end; isolation: isolate; }
+.screen::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(0deg, var(--bg), transparent 54%); }
+.caption { position: relative; z-index: 1; min-width: 0; margin: clamp(18px, 6cqw, 56px); }
+.label { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px;
+  font-weight: 650; letter-spacing: .12em; text-transform: uppercase; }
+.label::before { content: ""; width: 26px; height: 3px; border-radius: 2px; background: var(--accent); }
+.title { display: block; margin-top: 6px; color: var(--text); font-size: clamp(21px, 4.8cqw, 42px);
+  line-height: 1.12; font-weight: 600; letter-spacing: -.035em; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .label::before { transform-origin: left; animation: pulse 1.4s ease-in-out infinite alternate; }
+  @keyframes pulse { to { transform: scaleX(.48); opacity: .48; } }
+}

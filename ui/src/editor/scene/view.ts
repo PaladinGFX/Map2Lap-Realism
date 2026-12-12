@@ -184,6 +184,7 @@ export class TrackView {
   private trackName = "";
   private firstPartFor?: string;
   private firstPartEvents?: EventTarget;
+  private pendingPreview?: {show: () => void; finished: boolean};
   private heightsVersion = 0;           // a new number: the server hands out other meshes than a request on its way will bring
   private onViewFailed: (text: string | null) => void = () => {};
   private refreshes = oneByOne(PARALLEL);
@@ -215,7 +216,8 @@ export class TrackView {
     }, this.assetApi);
     this.objects = new TrackObjects({
       data: () => this.data, mesh: i => this.byNumber.get(i), loaded: () => this.byNumber.values(),
-      modelBounds: base => this.modelDraw.bounds(base), trees: () => this.treeFx,
+      tintInstances: ids => { this.treeFx.setTint(ids); this.modelDraw.setTint(ids); },
+      modelBounds: (base, fit) => this.modelDraw.bounds(base, fit), trees: () => this.treeFx,
       take: bytes => { this.usedBytes += bytes; },
       changed: () => { this.dirty = true; this.hoverDue = true; },
       removedChanged: () => { this.leaveOutTrees(); this.selection.reframeMarked(); this.dirty = true; this.hoverDue = true; },
@@ -303,6 +305,7 @@ export class TrackView {
   }
 
   dispose() {
+    this.pendingPreview = undefined;
     this.markFirstPart();
     this.raceCars?.dispose();
     this.token++;
@@ -517,7 +520,8 @@ export class TrackView {
 
   /** Show the track name; say(text) gets the progress or the fault. Returns when all is loaded (or another track was asked
       for: what the older one still says or fails with is nobody's business any more). */
-  async open(name: string, say: Say) {
+  async open(name: string, say: Say, onPreview?: () => void) {
+    this.pendingPreview = name && onPreview ? {show: onPreview, finished: false} : undefined;
     const mine = ++this.token;
     if (this.trackName !== name) this.markFirstPart();
     this.firstPartFor = undefined;
@@ -541,9 +545,13 @@ export class TrackView {
       if (mine !== this.token) return;
       this.textures.setLoaded(null);
       this.loading.abort();
+      this.pendingPreview = undefined;
       say(`Could not load this track: ${(e as Error).message}`, undefined, {failed: (e as Error).message});
     } finally {
-      if (mine === this.token) this.markFirstPart();
+      if (mine === this.token) {
+        this.markFirstPart();
+        if (this.pendingPreview) this.pendingPreview.finished = true;
+      }
       if (this.redraw.end(mine)) this.dirty = true;
     }
   }
@@ -1456,6 +1464,19 @@ export class TrackView {
     catch (error) { const message = String((error as Error).message ?? error); if (message !== this.modelFailure) { this.modelFailure = message; this.onViewFailed(message); } }
   }
 
+  /** Reveal the viewport after track geometry reaches the camera's render list. Empty or limited tracks can finish too. */
+  private revealPreview() {
+    const preview = this.pendingPreview;
+    if (!preview) return;
+    if (!preview.finished) {
+      const list = this.renderer.renderLists.get(this.scene, 0);
+      const trackPart = ({object}: {object: THREE.Object3D}) => object.userData.info || object.userData.modelBatch || object.userData.treeFx;
+      if (!list.opaque.some(trackPart) && !list.transparent.some(trackPart) && !list.transmissive.some(trackPart)) return;
+    }
+    this.pendingPreview = undefined;
+    preview.show();
+  }
+
   private frame() {                 // (drawn only when something changed)
     const now = performance.now(), seconds = Math.min(FLY_MAX_STEP_S, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
@@ -1491,6 +1512,7 @@ export class TrackView {
       this.sunShadows.draw(this.camera, this.navigation.height);
       this.textures.render(this.camera);
       this.renderer.render(this.scene, this.camera);
+      this.revealPreview();
       if (this.data?.models?.length) {
         performance.clearMarks("map2lap.models.frame");
         performance.mark("map2lap.models.frame", {detail: {sceneCalls: this.renderer.info.render.calls,
@@ -1553,6 +1575,7 @@ export class TrackView {
     this.mover.clear();
     this.materialAreas?.clear();
     this.objects.clear();
+    this.selection.setMarked(null);
     this.selection.forget();
   }
 
