@@ -67,6 +67,13 @@ class WindowBankTest(unittest.TestCase):
             script = (track / "extension" / bank.SCRIPT).read_text()
             self.assertIn("ac.TrackCondition('NIGHT_SMOOTH')", script)
             self.assertIn('ksEmissive', script)
+            self.assertIn("[INCLUDE: common/materials_track.ini]", script)
+            self.assertIn("[Material_RoomWindows]", script)
+            self.assertIn("Meshes = nocol_m2lwindow_?_glass_?", script)
+            self.assertIn("EmissiveMode = DIFFUSE_TEXTURE", script)
+            self.assertIn("EmissiveDiffuseEXP = 1", script)
+            self.assertIn("applyShaderReplacements(paneShader, ac.IncludeType.Track)", script)
+            self.assertIn("glass:setDepthMode(render.DepthMode.LessEqual)", script.split("if v[15] == 1 then")[1])
             rows = bank.race_index(track)["house_windows"].values()
             actual = sorted((m[12], shape, lit) for row in rows
                             for m, shape, lit in zip(row["matrices"], row["variants"], row["lit"]))

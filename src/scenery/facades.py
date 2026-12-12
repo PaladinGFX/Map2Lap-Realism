@@ -235,13 +235,12 @@ def write_glow(ext_dir):
             window_glow(kind, level).save(os.path.join(ext_dir, glow_file(kind, level)))
 
 
-def night_config():
-    """The lines of a track's ext_config.ini that light the windows at night: CSP's window shader over each mask, its rooms left
-    flat (four lit panes, no interior), the glass's blue taken out of the glow so that it is warm. Pure."""
-    rooms = "".join(f"""
+def room_window_config(selector, mask=None):
+    """CSP's flat window shader for a facade sheet with a mask or a whole 3D pane. Pure."""
+    room = f"""
 [Material_RoomWindows]
-Materials = {kind}_?_{level}
-EmissiveMode = DIFFUSE_WITH_EMISSIVE
+{selector}
+EmissiveMode = {"DIFFUSE_WITH_EMISSIVE" if mask else "DIFFUSE_TEXTURE"}
 EmissiveDiffuseEXP = 1
 NormalsFactor = 0
 InteriorBaseBrightness = 1
@@ -249,9 +248,14 @@ InteriorVolumeBrightness = 0
 InteriorLightsBrightness = 0
 InteriorGlowBrightness = 0
 InteriorVolumeAmbientBrightness = 0
-RESOURCE_0 = txEmissive
-RESOURCE_FILE_0 = {glow_file(kind, level)}
-""" for kind in GLOWING for level in range(GLOW_LEVELS))
+"""
+    return room + (f"RESOURCE_0 = txEmissive\nRESOURCE_FILE_0 = {mask}\n" if mask else "")
+
+
+def night_config():
+    """Light the facade sheets through their pane masks using the track's night condition. Pure."""
+    rooms = "".join(room_window_config(f"Materials = {kind}_?_{level}", glow_file(kind, level))
+                    for kind in GLOWING for level in range(GLOW_LEVELS))
     materials = ", ".join(f"{kind}_?" for kind in GLOWING)
     return rooms + f"""
 [MATERIAL_ADJUSTMENT_...]

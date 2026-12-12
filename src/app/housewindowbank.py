@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from app import housewindows, modeldata, modelmesh, parkedmodels, placement, trackheights, trackmodels
+from scenery import facades
 from track import kn5, obj_to_kn5, textures
 
 FOLDER = Path("extension/map2lap_windows")
@@ -13,7 +14,8 @@ SCRIPT = "map2lap_windows.lua"
 CONFIG = f"\n; Map2Lap house windows\n[SCRIPT_...]\nSCRIPT = {SCRIPT}\n"
 
 # CSP pools KN5 vertex buffers. Each coloured role shares its material across matching instances.
-LOADER = """
+PANE_SHADER = "[INCLUDE: common/materials_track.ini]\n" + facades.room_window_config("Meshes = nocol_m2lwindow_?_glass_?")
+LOADER = f"\nlocal paneShader = [=[{PANE_SHADER}]=]\n" + """
 local holders, models, paints, lit = {}, {}, {}, {}
 local night, last = ac.TrackCondition('NIGHT_SMOOTH'), -1
 local function loadWindows()
@@ -54,7 +56,10 @@ local function loadWindows()
         glass:setMaterialsFrom(lit[v[1]])
       else
         lit[v[1]] = glass:ensureUniqueMaterials()
+        lit[v[1]]:applyShaderReplacements(paneShader, ac.IncludeType.Track)
       end
+      -- At a distance the pane and its wall can round to the same depth sample.
+      glass:setDepthMode(render.DepthMode.LessEqual)
     end
   end
   placements = nil
