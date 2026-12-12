@@ -1673,6 +1673,13 @@ class Handler(EditorHandlers, LibraryHandlers, RoadToolHandlers, BaseHTTPRequest
             pass                            # the page closed the stream (left the Multiplayer workspace)
 
     def do_GET(self):
+        if window := re.fullmatch(r"/api/house-windows/([a-z_]+)/([a-z]+)\.glb", self.path):
+            from app import housewindows
+            try:
+                body = housewindows.glb(window[1], "" if window[2] == "original" else window[2])
+            except (ValueError, OSError):
+                return self._send(404, {"error": "Window model unavailable"})
+            return self._send(200, body, "model/gltf-binary", headers={"Cache-Control": "private, max-age=3600"})
         if self.path == "/api/lobby":
             return self._lobby("overview")
         if route := re.fullmatch(r"/api/lobby/([^/]+)", self.path):

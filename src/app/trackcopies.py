@@ -164,7 +164,8 @@ def _generate(path, scan, objects, copies):
                     linear = np.asarray(part["matrix"]).reshape(3, 4)[:, :3]
                     details = placement.sign_pose(details, float(np.degrees(np.arctan2(linear[0, 2], linear[2, 2]))),
                                                   float(np.linalg.norm(linear[:, 0])))
-                if source["kind"] == "house" and details.get("footprint"):
+                if (placement.HOUSE_OPENINGS.keys() & details.keys() or details.get("hiddenWindows") or
+                        (source["kind"] == "house" and details.get("footprint"))):
                     details = placement.house_pose(details, np.asarray(part["matrix"]).reshape(3, 4))
                 entry["details"].append(details)
                 tile = int(np.floor(at[0] / 256)), int(np.floor(-at[2] / 256))

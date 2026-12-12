@@ -432,8 +432,17 @@ def _prepared(folder, asset, stamp):
         vertices["pos"] = parkedcars.corners(model.bounds)
         proxy = {"prefix": "1WALL_", "vertices": vertices, "faces": np.vstack((parkedcars.FACES, parkedcars.FACES[:, ::-1])).astype("<u2"),
                  "visible": 0, "transparent": 0, "material": 0, "primitive": 0, "source_material": None}
+    opening = meta.get("native_window") or meta.get("native_door")
+    if opening:
+        # A transferred package can hold an older Blender export. Keep its immutable original in that case.
+        from app import housewindows
+        try:
+            current = housewindows.glb(opening["style"], "")
+        except (ValueError, FileNotFoundError):
+            current = b""
+        opening = hashlib.sha256(current).hexdigest() == meta["model"]["sha256"]
     return {"stamp": (str(folder), stamp), "parts": parts, "materials": native, "recipes": recipes, "car_proxy": proxy,
-            "definitions": model.materials, "pieces": {}, "native_tree": meta.get("native_tree")}
+            "definitions": model.materials, "pieces": {}, "native_tree": meta.get("native_tree"), "shared_opening": bool(opening)}
 
 
 def _asset_pieces(ready, collision):
@@ -496,15 +505,18 @@ class _InstanceData:
         return vertices
 
 
-def _instance_meshes(instance, ready, car_proxy=False):
+def _instance_meshes(instance, ready, banked=False):
     """Only a new binding computes bounds; native vertices remain shared until Save or compatibility mesh output needs them."""
     result = []
     if ready.get("native_tree"):
         return result             # TreeFX draws the shared .bin; this binding keeps ordinary Undo, groups and portable ownership.
-    if car_proxy:
+    if banked:
         if instance["collision"] == "none":
             return []
-        parts = [ready["car_proxy"]]
+        if ready["shared_opening"]:
+            parts = [p for p in _asset_pieces(ready, "mesh") if not p["visible"]]
+        else:
+            parts = [ready["car_proxy"]]
     else:
         parts = _asset_pieces(ready, instance["collision"])
     for part in parts:
@@ -562,11 +574,14 @@ def _extend(ac, name, scan, objects, models, for_save=False):
             assets[asset] = {**meta, "url": f"/api/editor/{name}/model-asset/{asset}"}
             native, recipes = ready["materials"], ready["recipes"]
             slots[asset] = []
-            if for_save and meta.get("native_car"):
+            if not ready["shared_opening"]:
+                assets[asset].pop("native_window", None)
+                assets[asset].pop("native_door", None)
+            if for_save and (meta.get("native_car") or ready["shared_opening"]):
                 # The hidden collider can use any material. All artwork is in the shared CSP bank.
                 if not materials:
                     materials.append(kn5.Material("parked_collision", "ksPerPixel", 0, 0, 0, [], []))
-                slots[asset] = [0]
+                slots[asset] = [0] * max(1, len(native))
                 bank_geometry += meta["geometry"]["track_cost"]["bytes"]["none"]
                 bank_images.update({name: recipe["bytes"] for name, recipe in recipes.items()})
                 native = []
@@ -595,11 +610,11 @@ def _extend(ac, name, scan, objects, models, for_save=False):
         if editortownsigns.is_sign(meta):
             listed[instance["id"]]["details"][0].update(asset=editortownsigns.KEY, town_name=meta.get("town_name", editortownsigns.townsignasset.DEFAULT_NAME))
         ready = prepared[asset]
-        car_proxy = bool(for_save and meta.get("native_car"))
-        key = (asset, ready["stamp"], _json(instance), car_proxy)
+        banked = bool(for_save and (meta.get("native_car") or ready["shared_opening"]))
+        key = (asset, ready["stamp"], _json(instance), banked)
         local = previous.get(key)
         if local is None:
-            local = _instance_meshes(instance, ready, car_proxy)
+            local = _instance_meshes(instance, ready, banked)
         current[key] = local
         for source in local:
             mesh = {**source, "material": slots[asset][source["material"]]}

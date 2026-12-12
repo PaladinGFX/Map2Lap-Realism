@@ -308,6 +308,9 @@ def _written(ac, name, edits, own, source, objects, trees, copy_to, title):
         new_kn5 = os.path.join(temporary, new + ".kn5")
         materials, images, change, added, native_config, drop_textures, native_files = trackdetail.saved(ac, name, edits["base"], textures.values(), scan, change, path, added, going)
         native_files.setdefault("renderable", {}).update(scan.get("finish_renderable", {}))
+        # A shopfront backing reuses the source texture with a separate non-glowing material.
+        if materials is None and len(scan["materials"]) > len(source_scan["materials"]):
+            materials = scan["materials"]
         if scan.get("wall_images") or scan.get("painted_stitch_tops") or any(m.get("verge_source") for m in added):
             materials = materials if materials is not None else scan["materials"]
             images.extend(scan.get("wall_images", {}).items())
@@ -333,7 +336,13 @@ def _written(ac, name, edits, own, source, objects, trees, copy_to, title):
         trackuv2.write(path, new_kn5, added)
         now_at = trackheights.list_moved(placement.list_placed(objects, edits["placed"]), edits["heights"])
         trees = tracktrees.saved(trees, edits)
-        objectlist.write(new_kn5, objectlist.after_filter(now_at, moved, going, seen), trees)
+        from app import housewindowbank
+        window_poses = housewindowbank.placed(scan, objects, edits["placed"], edits["heights"])
+        visible_windows = {owner: pose for owner, pose in window_poses.items() if pose.get("owner", owner) not in seen}
+        saved_objects = objectlist.after_filter(now_at, moved, going, seen)
+        if "house_windows" in scan:
+            saved_objects = housewindowbank.listed(saved_objects, visible_windows)
+        objectlist.write(new_kn5, saved_objects, trees)
         if trees:                   # (its models are in the folder copied: every one stays, so a tree taken back has its model)
             os.makedirs(os.path.join(temporary, "extension", "trees"), exist_ok=True)
             from scenery import treefx
@@ -347,6 +356,7 @@ def _written(ac, name, edits, own, source, objects, trees, copy_to, title):
                        if meta.get("builtin", {}).get("name") in builtinobjects.HAY_BALES}
         balesnow.export(Path(new_kn5), bale_assets)
         parkedmodels.export(temporary, scan, edits)
+        housewindowbank.export(temporary, {**visible_windows, **housewindowbank.manual(scan, edits, seen)})
         modeltrees.export(ac, name, scan, temporary, edits)
         trackdetail.write_bindings(ac, name, path, textures.values(), scan, new_kn5)
         tracknative.write_source(ac, name, path, textures.values(), scan, new_kn5, edits["paints"])

@@ -1,7 +1,7 @@
 """Read the installed racing surface and scenery for spectators, directly from the files AC drives."""
 from pathlib import Path
 
-from app import mytracks, raceparking, trackview
+from app import housewindowbank, mytracks, raceparking, trackview
 
 
 def installed_path(ac, name):
@@ -16,15 +16,15 @@ def installed_path(ac, name):
 def index(path, scan, revision):
     """Renderable meshes, materials, textures and start of the installed KN5 at path."""
     anchor, route = trackview._route(path.parent)
-    masks = trackview._masks(scan["materials"])
+    linear_images = trackview._linear_images(scan["materials"])
     fields = ("name", "material", "vertices", "indices", "lod_in", "lod_out", "center", "radius")
-    return {**raceparking.index(path.parent), "revision": revision, "mesh_batch": trackview.BATCH_PARTS, "start": trackview._start(scan["points"].get(trackview.START)),
+    return {**raceparking.index(path.parent), **housewindowbank.race_index(path.parent), "revision": revision, "mesh_batch": trackview.BATCH_PARTS, "start": trackview._start(scan["points"].get(trackview.START)),
             "anchor": anchor, "route": route, "objects": {},
             "treefx": (path.parent / "extension/trees/trees.txt").is_file(),
             "meshes": [{"i": i, **{k: m[k] for k in fields}} for i, m in enumerate(scan["meshes"])
                        if m["renderable"] and m["active"]],
             "materials": [trackview._material(m) for m in scan["materials"]],
-            "textures": [{"name": t, "size": size, "linear": t in masks} for t, _, size in scan["textures"]]}
+            "textures": [{"name": t, "size": size, "linear": t in linear_images} for t, _, size in scan["textures"]]}
 
 
 def asset(ac, name, kind, number, revision):

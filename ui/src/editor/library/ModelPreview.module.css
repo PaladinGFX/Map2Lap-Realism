@@ -4,4 +4,5 @@
 .hint { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
         padding: 4px 10px; border-radius: 999px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 12px; white-space: nowrap; pointer-events: none; }
 .preview canvas { display: block; cursor: grab; touch-action: none; }     /* (dragged it turns the model) */
+.canvas[data-removing="true"] canvas { cursor: crosshair; }
 .preview canvas:active { cursor: grabbing; }

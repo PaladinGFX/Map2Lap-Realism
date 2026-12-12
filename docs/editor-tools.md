@@ -223,9 +223,31 @@ With no selection, activate Edit and click the target. Right-clicking and choosi
 **Insert (Q)** opens the object library.
 
 The house dialog shows the selected building and its attached doors and signs. Drag to turn it and use the wheel to zoom.
-Roof shape, roof colour, facade material, facade colour, windows and door can be changed independently. Choices come
-from the generator. A field without a matching part is disabled. Roof shapes use the recorded footprint and eave,
-and the material controls affect only the faces owned by the house. **Original** restores a field to its source.
+Roof shape, roof material, roof colour, facade material, facade colour, windows and door can be changed independently. Choices come
+from the generator and the six Blender wall finishes in `assets/house-facades`. Each finish repeats every two metres
+and shares its colour and normal textures across houses and paint colours. When the source records an upper storey,
+its material and paint can each inherit the main facade or be selected separately.
+The facade pickers group Blender materials and generator materials. A plinth can have its own height, finish and
+paint. A basement extends the shell by one recorded storey beneath the ground floor, including a window row
+where the source wall has windows. The terrain determines which faces are visible on a hillside.
+Adding a floor repeats the top storey and raises its roof and collision lid by the source storey height.
+Attached entrance doors and signs stay at their original elevation. Timber framing places its posts and braces
+between the visible windows and entrances, including on a wall edited to have no windows.
+The chimney selector offers a rendered stack, a twin-flue brick stack and a metal flue. Selecting a type seats it
+on the roof. Clicking the roof in the preview moves it, and changing the storey count or roof refits it.
+**Windows per row** redistributes painted or 3D windows within each storey and uninterrupted wall section.
+At 100% it preserves the source positions. At 0% the wall is bare. **Remove windows** lets you click individual
+windows in the preview. Each removal follows its source opening when the row density changes. The other windows
+keep their positions. **Restore windows** clears these removals at the current density.
+Generated shopfronts have a separate **Shop windows** picker. It replaces the ground-floor atlas panes with a
+shared model at each original opening and retains each pane's night lighting. **Wall sign** and **Projecting sign**
+can be selected, painted and lettered independently. Existing generated signs supply their mounting positions
+and text. Both faces of a projecting sign carry the inscription.
+Roof shapes use the recorded footprint and eave. Clay tiles, wood shingles, standing-seam metal, slate, gravel
+and thatch use shared 512 × 512 colour and normal maps. Each two-metre tile follows the pitch from ridge to eave.
+The roof colour tints the material independently.
+A replacement pitched roof has a horizontal attic floor, visible from below where the facade steps inward.
+The material controls affect only the faces owned by the house. **Original** restores a field to its source.
 **Apply** records the choices as one Undo step. **Save** writes the displayed geometry and textures to the track.
 
 ## Delete, Transform and Copy

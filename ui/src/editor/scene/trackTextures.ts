@@ -506,7 +506,9 @@ export class TrackTextures {
     if (have) return have;
     const d = data.materials[k], b = groundTint(d);
     if (!this.sourceMaterials.has(k)) this.sourceMaterials.set(k, d.source ?? d);
-    const m: GroundMaterial = isGroundTile(d.name) || d.splat || d.name.startsWith("map2lap_road_") ? classicGround(d, b) : new THREE.MeshLambertMaterial({color: new THREE.Color(b, b, b)});
+    const pixelLighting = isGroundTile(d.name) || d.splat || d.normal_texture || d.name.startsWith("map2lap_road_");
+    const m: GroundMaterial = pixelLighting ? classicGround(d, b) : new THREE.MeshLambertMaterial({color: new THREE.Color(b, b, b)});
+    if (d.facade_tint) m.color.fromArray(d.facade_tint).multiplyScalar(b);
     const roof = isRoofMaterial(d.name);
     // farview writes textured squares and uses the "far" palette where a square's texture is unavailable.
     const distant = d.name.startsWith("ground_far_") || d.name === "far";
@@ -548,17 +550,19 @@ export class TrackTextures {
     }
     if (d.ambient !== undefined && d.diffuse !== undefined && !d.world_scale && !takesGroundLight(d.name)) bindLightShares(m, d.ambient, d.diffuse);
     if (seasonal) bindSeason(m, this.season, false, false, false, roof);
-    const i = data.textures.findIndex(t => t.name === d.texture);
-    if (i >= 0) {
-      const mine = this.host.token();
+    const mine = this.host.token();
+    for (const [slot, filename] of [["map", d.texture], ["normalMap", d.normal_texture]] as const) {
+      if (!filename) continue;
+      const i = data.textures.findIndex(t => t.name === filename);
+      if (i < 0) continue;
       void this.texture(name, data, i).then(t => {
         if (!t || mine !== this.host.token()) return;
-        m.map = t;
-        if (d.world_scale) bindWorldColour(m, d.world_scale);
+        m[slot] = t;
+        if (slot === "map" && d.world_scale) bindWorldColour(m, d.world_scale);
         if (seasonal) bindSeason(m, this.season, false, false, false, roof);
         m.needsUpdate = true;
         this.host.changed();
-      }, () => {});       // (load awaits the textures and reports their failures)
+      }, () => {});
     }
     return m;
   }

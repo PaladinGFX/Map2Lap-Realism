@@ -58,8 +58,19 @@ class BuildLibraryTest(unittest.TestCase):
         self.assertEqual([asset["id"]], [item["id"] for item in objectlibrary.listing()["items"]])
         self.assertEqual(asset, objectlibrary.get(asset["id"]))
         items = materiallibrary.listing()["items"]
-        self.assertEqual({material["name"], "Road verge - Limestone gravel", "Road verge - Earthy gravel"},
-                         {item["name"] for item in items})
+        from app import housefacades, houseroofs
+        self.assertEqual({material["name"], "Road verge - Limestone gravel", "Road verge - Earthy gravel",
+                          *housefacades.STYLES.values(), *houseroofs.STYLES.values()}, {item["name"] for item in items})
+        for category, styles in (("facade", housefacades.STYLES), ("roof", houseroofs.STYLES)):
+            tiles = materiallibrary.listing(category=category)["items"]
+            self.assertEqual({tile["name"] for tile in tiles}, set(styles.values()))
+            for tile in tiles:
+                desc = materiallibrary.get(tile["id"])
+                self.assertEqual(desc["repeat"], [2., 2.])
+                self.assertEqual(desc["prepared"]["size"], [512, 512])
+                self.assertEqual(desc["maps"]["normal"]["convention"], "+Y")
+                self.assertTrue(materiallibrary.original(tile["id"], "normal").startswith(b"\x89PNG"))
+                self.assertTrue(materiallibrary.preview(tile["id"]).startswith(b"\x89PNG"))
         self.assertEqual(material, materiallibrary.get(material["id"]))
 
 

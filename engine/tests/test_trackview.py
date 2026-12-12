@@ -137,6 +137,32 @@ class TrackViewTest(unittest.TestCase):
         self.path = os.path.join(root, self.name + ".kn5")
         kn5.write(self.path, [("a.png", b"PNGDATA"), ("b.dds", b"DDS")], materials, tree)
 
+    def test_facade_normal_is_linear_in_editor_and_spectator_indices(self):
+        from app import raceview
+        material = kn5.Material("stu_house", "ksPerPixelNM", 0, 0, 0, [],
+                                [("txDiffuse", 0, "colour.dds"), ("txNormal", 1, "relief.dds")])
+        root = kn5.Node(1, "map2lap", 1, matrix=IDENTITY)
+        root.children = [mesh("nocol_bld", 3)]
+        kn5.write(self.path, [("colour.dds", b"diffuse"), ("relief.dds", b"normal")], [material], root)
+        path, scan, revision = trackview.scan_file(Path(self.path))
+        for index in (trackview.index(self.ac, self.name), raceview.index(path, scan, revision)):
+            self.assertEqual(index["materials"][0]["normal_texture"], "relief.dds")
+            self.assertTrue(index["textures"][1]["linear"])
+            self.assertFalse(index["textures"][0].get("linear", False))
+        self.assertEqual(trackview.scanned_texture_bytes(path, scan, 1, revision), b"normal")
+
+    def test_marked_multimap_reads_its_shared_albedo_and_tint(self):
+        maps = [("txDiffuse", 0, "paint.dds"), ("txNormal", 1, "brick_n.dds"),
+                ("txMaps", 2, "matte.dds"), ("txDetail", 3, "brick.dds")]
+        paint = (.5, .25, .75)
+        bare = kn5.Material("stu", "ksPerPixelMultiMap", 0, 0, 0, [], maps)
+        self.assertEqual(trackview._material(bare)["texture"], "paint.dds")
+        bare.props.append(("m2lFacadeTint", 0., (0., 0.), paint, (0., 0., 0., 0.)))
+        result = trackview._material(bare)
+        self.assertEqual(result["texture"], "brick.dds")
+        self.assertEqual(result["normal_texture"], "brick_n.dds")
+        self.assertEqual(result["facade_tint"], list(paint))
+
     def test_scan_finds_what_read_finds(self):
         read, scan = kn5.read(self.path), kn5.scan(self.path)
         self.assertEqual([t[0] for t in read["textures"]], [t[0] for t in scan["textures"]])

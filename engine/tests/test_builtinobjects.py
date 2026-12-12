@@ -45,6 +45,45 @@ class BuiltinTest(unittest.TestCase):
             bounds = modeldata.load(objectlibrary.original(item["id"])).bounds
             self.assertGreater(bounds[1][0] - bounds[0][0], 2.9)
 
+    def test_library_has_wall_mounted_windows_and_threshold_mounted_doors(self):
+        for kind, word, keys in (
+                ("window", "Fenster", {"alpine", "casement", "sash", "cottage", "modern", "industrial", "arched"}),
+                ("door", "Haustür", {"alpine_plank", "panelled", "cottage_door", "glazed_entry", "modern_entry",
+                                     "double_entry", "arched_entry"})):
+            with self.subTest(category=kind):
+                hits = objectlibrary.listing(query=word, category=kind)["items"]
+                self.assertEqual(keys, {item[f"native_{kind}"]["style"] for item in hits})
+                self.assertEqual(len(keys), len(hits))
+                for item in hits:
+                    style = item[f"native_{kind}"]["style"]
+                    self.assertIn(kind, item["name"].lower())
+                    self.assertEqual((item["collision"], item["anchor"]), ("none", [0, 0, 0]))
+                    source = f"assets/house-{kind}s/{style}.glb"
+                    self.assertEqual(item["builtin"]["source"], source)
+                    raw = (Path(__file__).resolve().parents[2] / source).read_bytes()
+                    self.assertEqual(objectlibrary.original(item["id"]), raw)
+                    cost = modelmesh.track_cost(modeldata.load(raw))
+                    self.assertEqual(item["geometry"]["track_cost"], cost)
+
+    def test_shopfronts_and_building_signs_are_grouped_as_placeable_models(self):
+        for category, tag, count in (("shopfront", "Schaufenster", 4), ("building_sign", "Gebäudeschild", 5)):
+            hits = objectlibrary.listing(query=tag, category=category)["items"]
+            self.assertEqual(len(hits), count)
+            for item in hits:
+                self.assertEqual(item["collision"], "none")
+                path = Path(__file__).resolve().parents[2] / item["builtin"]["source"]
+                self.assertEqual(objectlibrary.original(item["id"]), path.read_bytes())
+
+    def test_house_chimneys_are_placeable_and_searchable_in_their_own_category(self):
+        from app import housechimneys
+        hits = objectlibrary.listing(query="Schornstein", category="chimney")["items"]
+        self.assertEqual({item["name"] for item in hits}, set(housechimneys.STYLES.values()))
+        for item in hits:
+            model = modeldata.load(objectlibrary.original(item["id"]))
+            self.assertAlmostEqual(model.bounds[0][1], 0.)
+            self.assertGreater(model.bounds[1][1], 1.)
+            self.assertEqual(item["collision"], "none")
+
     def test_austrian_road_markers_have_ground_anchors_and_distinct_collision_defaults(self):
         self.assertEqual(objectlibrary.listing(query="Straßenpfosten")["total"], 4)
         catalogue = {item["builtin"]["name"]: item for item in builtinobjects.catalogue(self.root)}

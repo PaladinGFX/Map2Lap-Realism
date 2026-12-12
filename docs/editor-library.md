@@ -166,6 +166,7 @@ For example, *Spruce* and *Common Tree 1* both appear under Trees and use differ
 |---|---|---|
 | **TreeFX** (e.g. *Spruce*) | A CSP tree model with distance detail levels. | A row in `extension/trees/trees.txt` giving the model, position, rotation and size. |
 | **CSP parked car** | One visible model per vehicle and paint variant in `extension/map2lap_cars/models.kn5`. | A transform in `extension/map2lap_parked_cars.lua` and, when collision is enabled, a double-sided collision box in the main KN5. |
+| **CSP window** or **CSP door** | One visible mesh per used shape and shutter position, shared with the House Editor. | A transform in the opening bank's placement list. Library placement defaults to collision off. |
 | **Track KN5** (e.g. *Common Tree 1* or a utility pole) | Placements can use the same materials and textures. | The placed geometry in the main KN5. The object list identifies each object's faces so it can still be selected individually. |
 
 Importing a GLB, FBX or OBJ as a tree or vehicle produces a **Track KN5** package. Shipping that package under
@@ -178,6 +179,23 @@ The export owners are `app/modeltrees.py` and `app/parkedmodels.py`.
 Repeating a shared model saves geometry bytes on disk. Ten copies of the same parked-car variant have one visible
 model and ten placements. Total track size includes the extension files as well as the main KN5. Frame rate and
 runtime memory usage require measurement in AC.
+
+House Editor windows and doors and their manually placed Library counterparts share one CSP bank in
+`extension/map2lap_windows/models.kn5`. Each used shape and shutter position contributes its geometry once across
+the track. Each opening contributes a transform, a frame paint and a night-light flag to
+`extension/map2lap_windows.lua`. Alpine frame paint also selects a matching shutter colour in all three positions. Door paint colours
+the leaf and frame, with a darker shade on models that have trim. The loader shares these materials and applies the track's
+`NIGHT_SMOOTH` condition to the lit glass. Attached openings follow their house when copied, moved or transferred.
+The Library categories **Windows** and **Doors** show the original Blender exports in `assets/house-windows` and
+`assets/house-doors`. The alpine window's Library preview and free-placement model have open shutters.
+**Objects → Chimneys** contains the rendered stack, twin-flue brick stack and metal flue, anchored at roof level.
+**Shop windows** contains the four storefront models, anchored at the centre of a pane.
+**Building signs** contains the three wall panels and two projecting signs. Their Library models have blank faces.
+The House Editor supplies the building-specific lettering and mounts the signs on the facade.
+**Textures → Facades** and **Textures → Roofs** each contain the six authored finishes used by the House Editor.
+Each entry packages its 512 px colour and tangent-normal maps at a two-metre repeat.
+Manually placed windows use the wall opening's centre as the anchor. Doors use the centre of the threshold.
+Enabling mesh collision on a Library instance adds its hidden collision faces to the main KN5.
 
 Broadleaf 1, Broadleaf 2 and Littleleaf Linden are additional hand-placeable TreeFX trees. Their Library previews
 and native three-LOD summer models live in `assets/deciduous-trees`. All three share the seasonal TreeFX foliage

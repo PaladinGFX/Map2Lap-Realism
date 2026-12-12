@@ -33,6 +33,7 @@ import {GRID_POINTS, gridHeight} from "../tools/groundGrid";
 import {groundTile, SurfaceOverlay, type SurfacePoint, type SurfaceSelection} from "./surfaces";
 import {isRoadTop, isVerge, jointAt, localFaces} from "./surfaceCuts";
 import {MaterialRegions} from "./materials";
+import {HouseWindows} from "./houseWindows";
 import {ModelDraw} from "./modelDraw";
 import {TreeFxDraw, mergeChanges, type TreeFxChange, type TreeFxModel, type TreeFxTrees} from "./treeFx";
 import {GroupDraw, type GroupPlant} from "./groupDraw";
@@ -104,6 +105,16 @@ export class TrackView {
     if (bytes > 0 && !fits(this.usedBytes, bytes, this.settings.memoryGb)) return false;
     this.usedBytes += bytes; return true;
   }, true, (id, matrix) => this.treeFx.transform(id, matrix));
+  private houseWindows?: HouseWindows;
+  private async syncHouseWindows(data: TrackIndex) {
+    if (!this.houseWindows && !Object.keys(data.house_windows ?? {}).length) return;
+    this.houseWindows ??= new HouseWindows(this.scene, undefined, bytes => {
+      if (bytes > 0 && !fits(this.usedBytes, bytes, this.settings.memoryGb)) return false;
+      this.usedBytes += bytes; return true;
+    });
+    await this.houseWindows.sync(data.house_windows ?? {});
+    this.dirty = true;
+  }
   private modelLayout?: Promise<void>;
   private modelLayoutEpoch = 0;
   private modelTransformVersion = 0;
@@ -683,7 +694,7 @@ export class TrackView {
       this.dirty = true; this.hoverDue = true;
       report();
     };
-    await Promise.all([geometry, models()]);
+    await Promise.all([geometry, models(), this.syncHouseWindows(data)]);
     if (mine !== this.token) return;
     await this.textures.settled();
     if (mine !== this.token) return;
@@ -955,7 +966,8 @@ export class TrackView {
       })));
       if (mine !== this.token || asked !== this.modelTransformVersion) return null;
       if (data.models?.length) this.ensureModelLight();
-      await this.modelDraw.sync(data.models ?? [], data.model_assets ?? {}, data.model_matrices ?? {}, accept);
+      await Promise.all([this.modelDraw.sync(data.models ?? [], data.model_assets ?? {}, data.model_matrices ?? {}, accept),
+        this.syncHouseWindows(data)]);
       if (mine !== this.token || asked !== this.modelTransformVersion) return null;
       // Models own no numbered scene meshes. Copies can take their former numbers without displacing an instance.
       if (copiesChanged && (copies.length || oldCopies)) this.applyCopies(data, copyBuffers, this.heightsVersion);
@@ -1019,6 +1031,8 @@ export class TrackView {
       })));
       if (mine !== this.token || asked !== this.copyVersion) return;
       if (!fits(this.usedBytes - wasBytes, newBytes, this.settings.memoryGb)) throw new Error("The copies exceed the Editor memory limit");
+      if (!initial) await this.syncHouseWindows(data);
+      if (mine !== this.token || asked !== this.copyVersion) return;
       this.applyCopies(data, buffers, heightAsked);
       this.loadedCopyRevision = data.copy_revision ?? "";
       this.onViewFailed(null);
@@ -1046,7 +1060,7 @@ export class TrackView {
     this.meshes = this.meshes.filter(m => !(m.userData.info as MeshInfo).copy);
     const sourceObjects = Object.fromEntries(Object.entries(current.objects).filter(([key]) => !key.startsWith("copy_")));
     const copyObjects = Object.fromEntries(Object.entries(data.objects).filter(([key]) => key.startsWith("copy_")));
-    this.data = {...current, copy_revision: tag, draft: data.draft,
+    this.data = {...current, copy_revision: tag, draft: data.draft, house_windows: data.house_windows,
       materials: data.materials ?? current.materials, textures: data.textures ?? current.textures, wall_hidden: data.wall_hidden ?? [],
       meshes: [...current.meshes.filter(info => !info.copy), ...added], objects: {...sourceObjects, ...data.objects, ...copyObjects}};
     this.objects.index(this.data.objects);
@@ -1237,6 +1251,7 @@ export class TrackView {
   private cullModels() {
     const gone = this.brush.goneNow;
     const out = gone.size ? new Set([...this.objects.removed, ...gone]) : this.objects.removed;
+    this.houseWindows?.follow(i => this.byNumber.get(i), out);
     this.modelDraw.cull(this.camera.position, out, this.data?.meshes.find(m => m.model)?.lod_out ?? 1000);
   }
 
@@ -1507,6 +1522,7 @@ export class TrackView {
       this.lowerRoadOverlay?.follow();
       this.nightSky.follow(this.camera.position);
       this.modelDraw.setNight(this.nightGlow.on);
+      this.houseWindows?.setNight(this.nightGlow.on);
       this.lampCones.update(this.lampGlass, this.nightGlow.on, this.nightGlow.on ? this.modelDraw.lamps() : []);
       const renderStarted = performance.now();
       this.sunShadows.draw(this.camera, this.navigation.height);
@@ -1540,6 +1556,7 @@ export class TrackView {
     this.modelTransformVersion++;
     this.modelLayout = undefined;
     this.modelDraw.dispose();
+    this.houseWindows?.dispose(); this.houseWindows = undefined;
     this.treeFx.dispose(); this.treeChanges = null;
     this.groupDraw?.dispose(); this.groupDraw = null;
     this.textures.clear();

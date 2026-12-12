@@ -19,6 +19,7 @@ MAX_RAISE_M = 100.0         # (trackheights.MAX_MM: no real correction needs mor
 MIN_SCALE, MAX_SCALE = 0.1, 10.0    # a tenth: smaller, a house is a box at the kerb; ten times: a bench as big as a house
 NOT_ALONE = {"power line"}  # Wire endpoints follow their poles.
 FIELDS = ("x", "y", "z", "turn", "scale")
+HOUSE_OPENINGS = {"houseWindows": "", "houseDoors": "/door", "houseShopfronts": "/shop"}
 
 
 def problem(p):
@@ -87,20 +88,48 @@ def sign_pose(details, turn, scale):
             "scale": details.get("scale", 1) * scale}
 
 
+def affine(placements):
+    """The column-vector affine transform of an object's ordered placement chain. Pure."""
+    axes = np.vstack((np.zeros(3), np.eye(3)))
+    posed = through(axes, axes, axes, placements)[0]
+    return np.c_[(posed[1:] - posed[0]).T, posed[0]]
+
+
+def window_pose(windows, matrix):
+    """Apply a 3 by 4 transform to the column-major window placements on one house. Pure."""
+    homogeneous = np.vstack((matrix, [0., 0., 0., 1.]))
+    poses = np.asarray(windows["matrices"]).reshape(-1, 4, 4) @ homogeneous.T
+    return {**windows, "matrices": poses.reshape(-1, 16).tolist()}
+
+
 def house_pose(details, matrix):
     """Transform a generated house footprint and its measured roof rise and map bearing with its walls. Pure."""
-    ring = np.asarray(details["footprint"])
+    out = dict(details)
+    for key in HOUSE_OPENINGS:
+        if key in details:
+            out[key] = window_pose(details[key], matrix)
     linear, offset = matrix[:, :3], matrix[:, 3]
+    scale = float(np.linalg.norm(linear[:, 0]))
+    if out.get("hiddenWindows"):
+        out["hiddenWindows"] = (np.asarray(out["hiddenWindows"]) @ linear.T).tolist()
+    if "chimneyAt" in out:
+        x, z = out["chimneyAt"]
+        out["chimneyAt"] = (linear @ [x, 0., z])[[0, 2]].tolist()
+        out["chimneyScale"] = out.get("chimneyScale", 1.) * scale
+    if "plinthHeight" in out:
+        out["plinthHeight"] *= scale
+    if not details.get("footprint"):
+        return out
+    ring = np.asarray(details["footprint"])
     moved = np.column_stack((ring[:, 0], np.zeros(len(ring)), ring[:, 1])) @ linear.T + offset
     params = dict(details.get("parameters", {}))
     if params.get("roof_direction") is not None:
         turn = math.degrees(math.atan2(linear[0, 2], linear[2, 2]))
         params["roof_direction"] = (params["roof_direction"] - turn) % 360
-    scale = float(np.linalg.norm(linear[:, 0]))
     for key in ("roof_height", "height", "floor_h", "min_h"):
         if params.get(key) is not None:
             params[key] *= scale
-    return {**details, "footprint": moved[:, [0, 2]].tolist(), "parameters": params}
+    return {**out, "footprint": moved[:, [0, 2]].tolist(), "parameters": params}
 
 
 def wall_profile(profile, placements):
@@ -140,10 +169,9 @@ def list_placed(objects, placed):
             at.append([round(float(c), 3) for c in through([place], [[0, 1, 0]], [[1, 0, 0]], moving)[0][0]] if moving else place)
             if moving and details and details[k].get("asset") == "at-town-sign" and "turn" in details[k]:
                 updated[k] = sign_pose(details[k], sum(p["turn"] for _, p in moving), math.prod(p["scale"] for _, p in moving))
-            if moving and details and details[k].get("footprint") and entry["kinds"][k] == "house":
-                axes = np.vstack((np.zeros(3), np.eye(3)))
-                posed = through(axes, axes, axes, moving)[0]
-                updated[k] = house_pose(details[k], np.c_[(posed[1:] - posed[0]).T, posed[0]])
+            if moving and details and (HOUSE_OPENINGS.keys() & details[k].keys() or details[k].get("hiddenWindows") or
+                                       (entry["kinds"][k] == "house" and details[k].get("footprint"))):
+                updated[k] = house_pose(details[k], affine(moving))
             if moving and details and details[k].get("wall", {}).get("tops"):
                 updated[k] = {**details[k], "wall": wall_profile(details[k]["wall"], moving)}
         out[tile] = {**entry, "at": at}

@@ -14,10 +14,12 @@ import tempfile
 import threading
 
 import numpy as np
-from PIL import ImageFilter
+from PIL import Image, ImageFilter
 
-from app import modeldata, modelimport, version
-from scenery import informationsigns, parkedcars, propsmesh, rocks, seating, trafficsigns, treefx
+from app import housechimneys, modeldata, modelimport, version
+from scenery import houseshopassets, informationsigns, parkedcars, propsmesh, rocks, seating, trafficsigns, treefx
+
+SHOP_FITTINGS = {**houseshopassets.SHOPFRONTS, **houseshopassets.WALL_SIGNS, **houseshopassets.BLADES}
 
 ROAD_MARKERS = {"at-delineator": "Austrian delineator post",
                 "at-snow-delineator": "Austrian delineator with snow pole",
@@ -64,8 +66,8 @@ def _png(image):
     return stream.getvalue()
 
 
-def _glb(parts, texture, extras=None):
-    """Self-contained GLB of [(positions, UVs, triangles, material description)], with one shared painted atlas. Pure."""
+def _glb(parts, texture, extras=None, *, instances=None):
+    """Pack painted parts and an optional repeated mesh with column-major placement matrices. Pure."""
     binary = bytearray()
     views, accessors, primitives, materials = [], [], [], []
 
@@ -85,25 +87,37 @@ def _glb(parts, texture, extras=None):
         accessors.append(desc)
         return len(accessors) - 1
 
-    for part in parts:
+    meshes = [{"primitives": primitives}]
+    nodes = [{"mesh": 0}]
+    groups = [(parts, primitives)]
+    for repeated, matrices in instances or ():
+        repeated_primitives = []
+        groups.append((repeated, repeated_primitives))
+        meshes.append({"primitives": repeated_primitives})
+        nodes.extend({"mesh": len(meshes) - 1, "matrix": matrix} for matrix in matrices)
+
+    def add_part(part, destination):
         positions, uv, triangles, material = part[:4]
         if not len(triangles):
-            continue
+            return
         # The generator's boxes and rocks have hard edges: share the artwork, keep a face's normal on its face.
         positions, uv, triangles = map(np.asarray, (positions, uv, triangles))
         p, tuv = positions[triangles].reshape(-1, 3), uv[triangles].reshape(-1, 2)
         n = np.cross(positions[triangles[:, 1]] - positions[triangles[:, 0]], positions[triangles[:, 2]] - positions[triangles[:, 0]])
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
         normals = np.asarray(part[4])[triangles].reshape(-1, 3) if len(part) > 4 else np.repeat(n, 3, axis=0)
-        primitives.append({"attributes": {"POSITION": accessor(p, "VEC3"), "NORMAL": accessor(normals, "VEC3"),
+        destination.append({"attributes": {"POSITION": accessor(p, "VEC3"), "NORMAL": accessor(normals, "VEC3"),
                                             "TEXCOORD_0": accessor(tuv, "VEC2")},
                            "indices": accessor(np.arange(len(p)), "SCALAR"), "material": len(materials)})
         materials.append({"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0, "roughnessFactor": 1},
                           **material})
+    for group, destination in groups:
+        for part in group:
+            add_part(part, destination)
     images = [{"bufferView": view(_png(img)), "mimeType": "image/png"}
               for img in (texture if isinstance(texture, list) else [texture])]
-    document = {"asset": {"version": "2.0", "generator": "Map2Lap", "extras": extras or {}}, "scene": 0, "scenes": [{"nodes": [0]}],
-                "nodes": [{"mesh": 0}], "meshes": [{"primitives": primitives}], "materials": materials,
+    document = {"asset": {"version": "2.0", "generator": "Map2Lap", "extras": extras or {}}, "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}],
+                "nodes": nodes, "meshes": meshes, "materials": materials,
                 "images": images, "textures": [{"source": k, "sampler": 0} for k in range(len(images))],
                 "samplers": [{"wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987}],
                 "buffers": [{"byteLength": len(binary)}], "bufferViews": views, "accessors": accessors}
@@ -120,8 +134,25 @@ def _enu(part):
     return np.asarray(p)[:, [0, 2, 1]] * [1, 1, -1], np.asarray(uv) * [1, -1] + [0, 1], np.asarray(t)
 
 
+def _chimney(style):
+    """Export a freestanding stack with the House Editor geometry, artwork and a roof-level anchor."""
+    parts, images = [], []
+    for role, vertices, faces in housechimneys.geometry(style, (0., 0., 0., 0.), 1.):
+        paint = {"name": role, "pbrMetallicRoughness": {"baseColorTexture": {"index": len(images)},
+                 "metallicFactor": 0., "roughnessFactor": .65 if role == "metal" else 1.}}
+        parts.append((vertices["pos"], vertices["uv"], faces, paint, vertices["normal"]))
+        with Image.open(io.BytesIO(housechimneys._image(role))) as im:
+            images.append(im.convert("RGB"))
+    return _glb(parts, images)
+
+
 def _source(name):
     """A library entry's GLB, category and collision choice, from the same builders the generator uses. Pure."""
+    if name in SHOP_FITTINGS:
+        category = "shopfront" if name in houseshopassets.SHOPFRONTS else "building_sign"
+        return houseshopassets.path(name).read_bytes(), category, "none"
+    if name.startswith("chimney_"):
+        return _chimney(name.removeprefix("chimney_")), "chimney", "none"
     if name in trafficsigns.MODELS:
         return trafficsigns.asset(name).read_bytes(), "prop", "mesh"
     if name in ROADSIDE_TITLES:
@@ -142,6 +173,9 @@ def _source(name):
         texture = groundcover._rock(random.Random(23)).filter(ImageFilter.SMOOTH)
         return _glb([(*_enu((p, p[:, :2] / rocks.UV_M, triangles)), {"name": "rock"})], texture), "rock", "mesh"
     from scenery import catalogue
+    if name in catalogue.OPENINGS:
+        _title, category, source = catalogue.OPENINGS[name]
+        return (Path(__file__).resolve().parents[2] / source).read_bytes(), category, "none"
     if name in catalogue.names():
         _title, category, collision, _module, meshes, texture = catalogue.build(name)
         return _glb([(*_enu(m), material) for m, material in meshes], texture), category, collision
@@ -177,11 +211,19 @@ def _packages():
     from scenery import catalogue
     out = {}
     extras = set(catalogue.names())
-    for name in (*treefx.OWNED_SPECIES, *(f"rock_{n}" for n in range(rocks.VARIANTS)), *PROPS, *catalogue.names(), *ROADSIDE_TITLES, "legacy_giveway"):
+    for name in (*treefx.OWNED_SPECIES, *(f"rock_{n}" for n in range(rocks.VARIANTS)), *PROPS, *catalogue.names(), *catalogue.OPENINGS,
+                 *(f"chimney_{style}" for style in housechimneys.STYLES), *SHOP_FITTINGS, *ROADSIDE_TITLES, "legacy_giveway"):
         raw, category, collision = _source(name)
         model, digest = modeldata.load(raw), hashlib.sha256(raw).hexdigest()
         if name in treefx.LIBRARY_TREES:
             title, source = treefx.LIBRARY_TREES[name], f"assets/deciduous-trees/{name}.glb"
+        elif name in SHOP_FITTINGS:
+            title = SHOP_FITTINGS[name]
+            source = houseshopassets.path(name).relative_to(Path(__file__).resolve().parents[2]).as_posix()
+        elif category == "chimney":
+            title, source = housechimneys.STYLES[name.removeprefix("chimney_")], "src/app/housechimneys.py"
+        elif name in catalogue.OPENINGS:
+            title, _, source = catalogue.OPENINGS[name]
         elif name in ROADSIDE_TITLES:
             title, source = ROADSIDE_TITLES[name], _roadside_path(name)
         else:
@@ -199,6 +241,22 @@ def _packages():
                   "tags": ["Map2Lap", "painted", category], "geometry": objectlibrary._summary(model), "material_lighting": "matte",
                   "builtin": {"name": name, "source": source},
                   "model": {"file": "original/model.glb", "filename": name + ".glb", "sha256": digest, "bytes": len(raw)}}
+        if name in catalogue.OPENINGS:
+            record[f"native_{category}"] = {"style": name}
+            record["attribution"] = "Map2Lap (MIT)."
+            record["tags"].extend(["house", "facade", "Fenster" if category == "window" else "Haustür"])
+        if category == "chimney":
+            record["tags"].extend(["house", "roof", "Schornstein", "Kamin", "Rauchfang"])
+        if name in SHOP_FITTINGS:
+            record["attribution"] = "Map2Lap (MIT)."
+            record["tags"].extend(["house", "facade", "shop", "hotel"])
+            if category == "shopfront":
+                record["native_window"] = {"style": name}
+                record["tags"].append("Schaufenster")
+            else:
+                record["tags"].extend(["Gebäudeschild", "Ausleger" if name in houseshopassets.BLADES else "Namensschild"])
+        if name in ("alpine", "alpine_plank"):
+            record["tags"].extend(["Alpine", "Tirol", "Österreich"])
         if name in catalogue.bridgerails.TITLES:
             record["tags"].extend(["bridge railing", "Brückengeländer", "Geländer", {"bridge_wood": "Holz", "bridge_steel": "Leitplanke", "bridge_steel_red": "Leitplanke rot", "bridge_concrete": "Beton"}[name]])
         if name in CABLEWAYS:

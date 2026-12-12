@@ -178,6 +178,16 @@ def _material(material):
               "specular": _prop(material, "ksSpecular", 0.), "specular_exp": _prop(material, "ksSpecularEXP", 1.),
               "alpha_ref": _prop(material, "ksAlphaRef", 0.5) if material.alpha_tested else 0.0,
               "blend": bool(material.blend)}
+    if material.shader == "ksPerPixelMultiMap":
+        # Edited facade paint is the small, alpha-zero diffuse chip. Its neutral metres-wide albedo is txDetail.
+        tint = next((p[3] for p in material.props if p[0] == "m2lFacadeTint"), None)
+        albedo = next((tex for slot, _, tex in material.maps if slot == "txDetail"), None)
+        if tint is not None and albedo:
+            result.update(texture=albedo, facade_tint=list(tint))
+    if (material.shader == "ksPerPixelNM" or "facade_tint" in result) and not _prop(material, "nmObjectSpace", 0.):
+        normal = next((tex for slot, _, tex in material.maps if slot == "txNormal"), None)
+        if normal:
+            result["normal_texture"] = normal
     if material.shader == "ksPerPixel_dual_layer":
         maps = {slot: tex for slot, _n, tex in material.maps}
         scale = _prop(material, "uvMult", 1.)
@@ -293,8 +303,7 @@ def index(ac, name):
                 material["splat"] = trackdetail.retained_layers(ac, name, path, material["name"], material["splat"], context)
     except (ValueError, OSError) as error:
         paint_errors.append(str(error))
-    masks = {m["dual_layer"]["mask"] for m in materials if "dual_layer" in m}
-    masks.update(m["splat"]["mask"]["name"] for m in materials if "splat" in m)
+    linear_images = _linear_images(s["materials"])
     for descriptor in painted.values():
         if "layers" in descriptor:
             for i in descriptor["materials"]:
@@ -302,11 +311,11 @@ def index(ac, name):
     from app import trackmodels
     edits = trackedits.load(ac, name) if s.get("models") else {}
     return {"revision": revision, "meshes": meshes, "materials": materials,
-            "textures": [{"name": t[0], "size": t[2], "source_size": t[2], **({"linear": True} if t[0] in masks else {}),
+            "textures": [{"name": t[0], "size": t[2], "source_size": t[2], **({"linear": True} if t[0] in linear_images else {}),
                           **{k: v for k, v in painted.get(i, {}).items() if k != "i"}}
                          for i, t in enumerate(s["textures"])], "paints": s.get("paints", []), "paint_errors": list(dict.fromkeys(paint_errors)), "start": _start(s["points"].get(START)),
             "anchor": anchor, "route": route, "objects": _view_objects(listed), "draft": s.get("draft", 0),
-            "wall_hidden": s.get("wall_hidden", []),
+            "wall_hidden": s.get("wall_hidden", []), "house_windows": s.get("house_windows", {}),
             "copy_revision": s.get("copy_key", ""), "surface_tiles": facts["tiles"] if facts else [],
             "road_joints": roadfinishes.groups(path, s),
             "source_ownership": editorinfo.source_ownership(path, facts["tiles"]) if facts else {},
@@ -387,7 +396,7 @@ def objects(ac, name):
 def copy_index(ac, name):
     """Only generated mesh metadata and copied object lists: a copy change need not resend a long track's source index."""
     from app import trackedits
-    _path, _scan, revision = _scanned(ac, name)
+    _path, source, revision = _scanned(ac, name)
     _path, scan, listed = trackedits.context(ac, name, revision)
     meshes = [{"i": i, "name": m["name"], "material": m["material"], "vertices": m["vertices"], "indices": m["indices"],
                "lod_in": m["lod_in"], "lod_out": m["lod_out"], "center": m["center"], "radius": m["radius"],
@@ -398,12 +407,12 @@ def copy_index(ac, name):
                **({"kerb_id": m["kerb_id"]} if m.get("kerb_id") else {})}
               for i, m in enumerate(scan["meshes"]) if m.get("copy") and m["renderable"]]
     wall_materials = {}
-    if scan.get("wall_images") or scan.get("painted_stitch_tops") or any(m.get("verge_source") for m in meshes) or scan.get("kerb_images") or any(kind in ("retaining wall", "parapet") for entry in listed.values() for kind in entry["kinds"]):
+    if len(scan["materials"]) > len(source["materials"]) or scan.get("wall_images") or scan.get("painted_stitch_tops") or any(m.get("verge_source") for m in meshes) or scan.get("kerb_images") or any(kind in ("retaining wall", "parapet") for entry in listed.values() for kind in entry["kinds"]):
         # The current painted-ground descriptors must survive a wall layout change too, including their mask versions.
         complete = index(ac, name)
         wall_materials = {key: complete[key] for key in ("materials", "textures")}
     return {"revision": revision, "draft": scan.get("draft", 0), "copy_revision": scan.get("copy_key", ""), "meshes": meshes,
-            "wall_hidden": scan.get("wall_hidden", []), **wall_materials,
+            "wall_hidden": scan.get("wall_hidden", []), "house_windows": scan.get("house_windows", {}), **wall_materials,
             "objects": _view_objects({key: value for key, value in listed.items() if key.startswith("copy_") or
                                      key in scan.get("house_tiles", ()) or any(kind in ("retaining wall", "parapet") for kind in value["kinds"])})}
 
@@ -673,3 +682,8 @@ def scanned_texture_bytes(path, s, i, revision):
 def _masks(materials):
     """The names of the textures the materials use as weight masks. Pure."""
     return {tex for m in materials for slot, _n, tex in m.maps if slot in ("txMask", "txLayer1_Mask")}
+
+
+def _linear_images(materials):
+    """Image names carrying linear mask weights or tangent-space normals. Pure."""
+    return _masks(materials) | {tex for m in materials for slot, _, tex in m.maps if slot == "txNormal"}

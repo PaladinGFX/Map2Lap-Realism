@@ -48,3 +48,16 @@ test("our shipped trees, rocks and lamps have previews, native cost information 
   await expect(library.getByRole("button", {name: "Drinking fountain", exact: true})).toBeVisible();
   await library.screenshot({path: info.outputPath("map2lap-fountain-credits.png")});
 });
+
+test("the seven shared windows and doors can be inspected in their Library categories", async ({page, backend}) => {
+  await backend.post("/__test/builtin-models");
+  await openLibrary(page, "objects");
+  const library = page.getByRole("dialog", {name: "Asset library"});
+  for (const [category, title] of [["window", "Alpine window with shutters"], ["door", "Alpine plank door"]]) {
+    await library.getByLabel("Filter objects").selectOption(category);
+    await expect(library.getByText("CSP " + category, {exact: true})).toHaveCount(7);
+    await library.getByRole("button", {name: title, exact: true}).click();
+    await expect(library.getByRole("region", {name: "Object information"})).toContainText("shared model");
+    await expect(library.locator("canvas")).toBeVisible();
+  }
+});

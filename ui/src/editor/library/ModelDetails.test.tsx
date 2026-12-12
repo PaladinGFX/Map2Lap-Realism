@@ -56,3 +56,14 @@ test("our native trees show shared storage and their real licence instead of a K
   expect(html).toContain("Map2Lap (zabooz)");
   expect(html).not.toContain("Reading geometry cost");
 });
+
+test("opening packages describe their shared visual models in the Library", () => {
+  for (const kind of ["door", "window"]) {
+    const model = {id: "sample", name: "Alpine", category: kind, metres_per_unit: 1,
+      anchor: [0, 0, 0], collision: "none" as const, [`native_${kind}`]: {style: "alpine"}};
+    const html = renderToStaticMarkup(<ModelDetails model={model} />);
+    expect(html).toContain(`CSP ${kind}`);
+    expect(html).toContain("Each placement references the shared model");
+    expect(html).not.toContain("Reading geometry cost");
+  }
+});

@@ -11,3 +11,11 @@
 - **Opening a track shows its name over a contour map.** The loading view appears while the 3D Editor starts and gives way to the first track preview as soon as it is drawn.
 - **Selected objects are easier to see.** Short, rounded gold corner marks follow each object's orientation and stay three pixels wide at any zoom. A subtle tint picks out the selected surfaces, even when a narrow wall runs diagonally across the scene.
 - **Edit opens wall textures.** Right-click a selected retaining wall or parapet and choose **Edit**, or press **E**, to open the texture picker. You can apply one texture to several selected wall sections at once.
+
+## House Editor
+
+- **Give each storey its own finish.** Choose from six new facade materials, including lime plaster, larch boards and rubble stone. The upper floor, plinth and basement can each have their own material and colour. On buildings with a recorded storey height, you can add floors or a basement. Timber framing follows the window and door openings.
+- **Finish the roof.** Choose clay tiles, wood shingles, standing-seam metal, slate, gravel or thatch. Overhanging pitched roofs have a closed underside. Pick one of three chimneys and click the roof preview to position it.
+- **Change the windows and doors.** Seven 3D window styles and seven doors have selectable colours. Alpine shutters can be open, half-open or closed. The window-density slider redistributes windows along each row, and you can click individual windows to remove them or restore all removed windows together. The glass retains its night lighting.
+- **Edit shops and hotels.** Four shop window styles fit the original ground-floor openings independently of the windows above. Choose from three wall signs and two projecting signs. The editor picks up the existing lettering and lets you change the text and colour of each sign separately.
+- **Reuse the parts in the Library.** Window, door, shop window, building sign and chimney models have their own categories. The new facade and roof finishes are also available under Textures. Saved house edits appear in the Multiplayer 3D race view.

@@ -1,8 +1,32 @@
 import {expect, test} from "bun:test";
-import {isCurrent, TrackEdits, type KerbEdit, type Removed, type StitchEdit} from "./edits";
+import {houseFloors, houseBasement, isCurrent, TrackEdits, type KerbEdit, type Removed, type StitchEdit} from "./edits";
 import {tree, json, server, settle, started} from "./edits.fixture";
 import type {SurfaceCut} from "../scene/surfaceCuts";
 import {isChanged} from "./useSave";
+
+test("removing added house levels also removes finishes that only apply to those levels", () => {
+  const finishes = {id: "tile#3", facade: "lime_plaster", facadeUpper: "larch_vertical", facadeUpperColour: "cream",
+    basement: true as const, facadeBasement: "rubble_stone", facadeBasementColour: "grey", addedFloors: 1};
+  const groundOnly = houseFloors(finishes, 1, 0);
+  expect(groundOnly).toEqual({id: "tile#3", facade: "lime_plaster", basement: true,
+    facadeBasement: "rubble_stone", facadeBasementColour: "grey"});
+  expect(houseBasement(groundOnly, false)).toEqual({id: "tile#3", facade: "lime_plaster"});
+  expect(houseFloors(finishes, 2, 0).facadeUpper).toBe("larch_vertical");
+});
+
+test("upper finish and zero window density can be the only house override", async () => {
+  const {edits} = await started();
+  const id = "tile#3";
+  for (const edit of [{id, facadeUpper: "larch_vertical"}, {id, facadeUpperColour: "cream"}, {id, windowDensity: 0}]) {
+    edits.setHouse(edit);
+    expect(edits.state().houses).toEqual([edit]);
+    edits.setHouse({id});
+    expect(edits.state().houses).toEqual([]);
+  }
+  edits.undo();
+  expect(edits.state().houses).toEqual([{id, windowDensity: 0}]);
+  edits.stop();
+});
 
 test("car density alone enables Save on an otherwise unchanged track", async () => {
   const {edits} = await started();

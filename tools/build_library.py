@@ -10,6 +10,7 @@ unchanged. Placed copies in tracks keep their own snapshot, so no track depends 
 """
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -18,7 +19,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from app import materiallibrary, modeldata, modelimport, modelsimplify, objectlibrary  # noqa: E402
+from app import housefacades, houseroofs, materiallibrary, modeldata, modelimport, modelsimplify, objectlibrary, version  # noqa: E402
 
 SIDE = 1024         # (images larger than this are reduced, as the import's default; the curated packages are no larger)
 # what a package's description loses: the old GLB's facts, the upload it once kept, the import choices the new GLB replaces
@@ -58,6 +59,34 @@ def _object(folder, asset, raw, level, target):
     return built
 
 
+def house_materials(target):
+    """Package the authored house tiles using the same immutable originals and previews as a Library import."""
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    # Isolate preparation and import from the curator's own material library, including hidden packages.
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".house_materials_") as temporary:
+        previous = materiallibrary.ROOT
+        try:
+            materiallibrary.ROOT = temporary
+            for category, label, folder, styles in (
+                    ("facade", "Fassade", housefacades.FOLDER, housefacades.STYLES),
+                    ("roof", "Dach", houseroofs.FOLDER, houseroofs.STYLES)):
+                for style, name in styles.items():
+                    refs = {}
+                    for role, suffix in (("colour", "color"), ("normal", "normal")):
+                        filename = f"{style}_{suffix}.png"
+                        encoded = io.BytesIO()
+                        housefacades.tile_image(style, suffix, folder).save(encoded, "PNG")
+                        data = materiallibrary.prepare(filename, encoded.getvalue(), role)
+                        refs[role] = {"filename": filename, "token": data["token"]}
+                    materiallibrary.add({**refs["colour"], "maps": {"normal": refs["normal"]},
+                                         "name": name, "category": category, "tags": ["Map2Lap", "Blender", "house", category, label],
+                                         "source": version.REPO_URL, "license": "MIT", "repeat": [2., 2.], "variation": False})
+        finally:
+            materiallibrary.ROOT = previous
+        shutil.copytree(Path(temporary, "library", "materials"), target, dirs_exist_ok=True)
+
+
 def build(root, level):
     """<root>/assets/library new from <root>/library: {"built": {old id: new description}, "skipped": {old id: why}}."""
     level = modelsimplify.level(level)
@@ -88,6 +117,7 @@ def build(root, level):
             shutil.copytree(source / "materials", ready / "materials",
                             ignore=lambda folder, names: [n for n in names if folder == str(source / "materials") and not materiallibrary.KEY.fullmatch(n)])
         shutil.copytree(ROOT / "tools/data/verge-materials", ready / "materials", dirs_exist_ok=True)
+        house_materials(ready / "materials")
         old = Path(temporary, "old")
         if (assets / "library").exists():
             (assets / "library").rename(old)

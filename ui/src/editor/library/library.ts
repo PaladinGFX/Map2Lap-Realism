@@ -1,5 +1,6 @@
 export const MODEL_CATEGORIES = [["tree", "Trees"], ["bush", "Bushes"], ["grass", "Grass"], ["flower", "Flowers"],
-  ["plant", "Plants"], ["rock", "Rocks"], ["vehicle", "Vehicles"], ["building", "Buildings"], ["prop", "Street furniture"], ["other", "Other"]] as const;
+  ["plant", "Plants"], ["rock", "Rocks"], ["vehicle", "Vehicles"], ["building", "Buildings"], ["window", "Windows"], ["door", "Doors"],
+  ["shopfront", "Shop windows"], ["building_sign", "Building signs"], ["chimney", "Chimneys"], ["prop", "Street furniture"], ["other", "Other"]] as const;
 import type {TrackCost} from "./ModelCost";
 
 export interface PreparedModel {
@@ -54,7 +55,7 @@ export interface PreparedImport {
 
 export const MATERIAL_CATEGORIES = [
   ["grass", "Grass"], ["asphalt", "Asphalt"], ["rock", "Rock"], ["soil", "Soil"], ["sand", "Sand"],
-  ["snow", "Snow"], ["wall", "Wall"], ["wood", "Wood"], ["other", "Other"],
+  ["snow", "Snow"], ["wall", "Wall"], ["wood", "Wood"], ["facade", "Facades"], ["roof", "Roofs"], ["other", "Other"],
 ] as const;
 
 export async function libraryJson<T>(url: string, options?: RequestInit): Promise<T> {

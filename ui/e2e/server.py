@@ -280,6 +280,10 @@ def _make_track(name, title, files=True, built=None, track_version=None, north=4
             ring = [[120., -68.], [120., -58.], [136., -58.], [136., -68.]]
             entry["details"] = [{"asset": "generated-building", "footprint": ring,
                                  "parameters": {"roof": "flat", "pitch": 30}}, {}]
+            # The front wall uses the residential panel band, repeated across four window bays.
+            pos = node.vertices["pos"]
+            front = (pos[:, 2] == -58.) & (node.vertices["uv"][:, 0] == .25)
+            node.vertices["uv"][front] = np.c_[(pos[front, 0] - 120.) / 16., -.5015 - pos[front, 1] / 12. * .247]
             node.material = len(materials)
             materials.append(material("fac_00_1", "ground_0_0.dds"))
             roof = obj_to_kn5.mesh_nodes("nocol_bld_rsl_00_1", len(materials), False,

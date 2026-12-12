@@ -34,7 +34,7 @@ function modelBounds(root: THREE.Group, pose?: THREE.Matrix4, fit?: FrameFit) {
   return bounds;
 }
 
-function resources(root: THREE.Group): Loaded {
+export function modelResources(root: THREE.Group): Loaded {
   const geometries = new Set<THREE.BufferGeometry>(), materials = new Set<THREE.Material>(), textures = new Set<THREE.Texture>();
   root.traverse(node => {
     if (!(node instanceof THREE.Mesh)) return;
@@ -65,7 +65,7 @@ function resources(root: THREE.Group): Loaded {
   return {root, bytes, geometryCpuBytes, geometryGpuBytes, textureCpuEstimate, textureGpuEstimate, geometries, materials, textures, center: modelBounds(root).getCenter(new THREE.Vector3())};
 }
 
-function release(asset: Loaded) {
+export function releaseModel(asset: Loaded) {
   if (asset.released) return;
   asset.released = true;
   for (const geometry of asset.geometries) geometry.dispose();
@@ -208,13 +208,13 @@ export class ModelDraw {
   /** Loads still under way, or loaded for loaded(), that no sync wants any more are let go. */
   private dropUnwanted() {
     for (const [id, pending] of this.pending) void pending.then(asset => {
-      if (!this.wanted.has(id) && this.pending.get(id) === pending) { this.pending.delete(id); release(asset); }
+      if (!this.wanted.has(id) && this.pending.get(id) === pending) { this.pending.delete(id); releaseModel(asset); }
     }, () => {});
   }
 
   private releaseUnused() {
     for (const [id, asset] of this.assets) if (!this.wanted.has(id) && !this.held.has(id)) {
-      this.assets.delete(id); release(asset); this.reserve(-asset.bytes);
+      this.assets.delete(id); releaseModel(asset); this.reserve(-asset.bytes);
     }
   }
 
@@ -286,7 +286,7 @@ export class ModelDraw {
       pending = this.load(description.url).then(root => {
         if (description.builtin?.source?.startsWith("assets/hay-bales/"))
           bindBaleSnow(root, this.winter);
-        return resources(root);
+        return modelResources(root);
       }).then(asset => {
         // Earlier Map2Lap Kenney palette packages predate the explicit matte flag. Their retained provenance
         // selects the same material response without rewriting a saved GLB, draft binding or object pose.
@@ -304,7 +304,7 @@ export class ModelDraw {
         const own = this.pending.get(id) === pending;
         if (!own || !this.wanted.has(id)) {
           if (own) this.pending.delete(id);
-          release(asset);
+          releaseModel(asset);
         }
         return asset;
       }).catch(error => { if (this.pending.get(id) === pending) this.pending.delete(id); throw error; });
@@ -328,7 +328,7 @@ export class ModelDraw {
     const additions = [...loaded].filter(([id]) => !this.assets.has(id));
     const bytes = additions.reduce((sum, [, asset]) => sum + asset.bytes, 0);
     if (bytes > 0 && !this.reserve(bytes)) {
-      for (const [id, asset] of additions) { this.pending.delete(id); release(asset); }
+      for (const [id, asset] of additions) { this.pending.delete(id); releaseModel(asset); }
       this.keepCurrentBindings();
       throw new Error("The models exceed the Editor memory limit");
     }
@@ -356,7 +356,7 @@ export class ModelDraw {
     catch (error) {
       this.instances = before;
       for (const [id, matrix] of beforeMatrices) { this.instances.get(id)!.root.matrix.copy(matrix); this.instances.get(id)!.root.matrixWorldNeedsUpdate = true; }
-      for (const [id, asset] of additions) { this.assets.delete(id); release(asset); }
+      for (const [id, asset] of additions) { this.assets.delete(id); releaseModel(asset); }
       if (bytes) this.reserve(-bytes);
       this.dirty = dirty;
       this.keepCurrentBindings();
@@ -500,10 +500,10 @@ export class ModelDraw {
     for (const parts of this.blended.values()) for (const mesh of parts) { this.scene.remove(mesh); if (mesh instanceof THREE.InstancedMesh) mesh.dispose(); }
     this.batches.clear(); this.blended.clear(); this.members.clear(); this.keys.clear(); this.slots.clear(); this.dirty.clear();
     this.reserve(-this.batchBytes); this.batchBytes = 0;
-    for (const asset of this.assets.values()) { release(asset); this.reserve(-asset.bytes); }
+    for (const asset of this.assets.values()) { releaseModel(asset); this.reserve(-asset.bytes); }
     this.assets.clear();
     this.held.clear();
-    for (const pending of this.pending.values()) void pending.then(release, () => {});
+    for (const pending of this.pending.values()) void pending.then(releaseModel, () => {});
     this.pending.clear();
   }
 }

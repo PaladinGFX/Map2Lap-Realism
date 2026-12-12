@@ -100,6 +100,8 @@ export interface MaterialInfo {
   name: string;
   shader: string;
   texture: string | null;
+  normal_texture?: string;
+  facade_tint?: [number, number, number];
   bright: number;
   ambient?: number;             // ksAmbient and ksDiffuse apart: how much of the sky's and of the sun's light it takes
   diffuse?: number;
@@ -113,7 +115,21 @@ export interface MaterialInfo {
   source?: MaterialInfo;
 }
 
+export interface HouseWindowsEntry {
+  owner?: string;
+  model: string;
+  colour: string;
+  frameColour?: string;
+  shutterColour?: string;
+  trimColour?: string;
+  variants?: string[];
+  lit?: boolean[];
+  matrices: number[][];
+  anchor?: {mesh: number; face: number; points: number[][]};
+}
+
 export interface TrackIndex {
+  house_windows?: Record<string, HouseWindowsEntry>;
   mesh_batch?: number;              // maximum source meshes per request when the server supports batching
   wall_hidden?: [number, number, number][];
   models?: ModelInstance[];

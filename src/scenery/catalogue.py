@@ -25,6 +25,16 @@ FUEL = {"fuel_pump": ("Fuel dispenser", "pump", 0), "fuel_sign": ("Fuel price si
         "fuel_canopy_roof": ("Fuel canopy roof", "fuel_structure_06", 4.8), "fuel_canopy_pillar": ("Fuel canopy pillar", "fuel_structure_07", 0),
         "fuel_awning": ("Fuel canopy half", "awningst", 0)}
 
+WINDOWS = {"alpine": "Alpine window with shutters", "casement": "French casement window", "sash": "Sliding sash window",
+           "cottage": "Diamond-pane cottage window", "modern": "Modern picture window", "industrial": "Factory grid window",
+           "arched": "Arched fanlight window"}
+DOORS = {"alpine_plank": "Alpine plank door", "panelled": "Panelled front door", "cottage_door": "Cottage door",
+         "glazed_entry": "Glazed entrance door", "modern_entry": "Modern entrance door",
+         "double_entry": "Double entrance door", "arched_entry": "Arched entrance door"}
+# Both the GLB and the CSP model are mounted at the opening centre (windows) or the threshold (doors).
+OPENINGS = {name: (title, kind, f"assets/house-{kind}s/{name}.glb")
+            for kind, styles in (("window", WINDOWS), ("door", DOORS)) for name, title in styles.items()}
+
 
 def _flat(x, y):
     return np.zeros_like(np.asarray(x), dtype=float)

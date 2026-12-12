@@ -158,7 +158,32 @@ export interface AiRedraw {id: string; kind: "redraw"; free: boolean; anchor: Ai
   points: number[][]; pins?: number[]; tail?: number[]}
 export type AiCorrection = AiMove | AiRedraw;
 
-export type HouseEdit = {id: string; roof?: string; roofColour?: string; facade?: string; facadeColour?: string; windows?: string; door?: string};
+export type HouseEdit = {id: string; chimney?: string; chimneyAt?: [number, number]; roof?: string; roofMaterial?: string; roofColour?: string; facade?: string; facadeColour?: string;
+  facadeUpper?: string; facadeUpperColour?: string; facadePlinth?: string; facadePlinthColour?: string; plinthHeight?: number;
+  facadeBasement?: string; facadeBasementColour?: string; addedFloors?: number; basement?: true;
+  shopfront?: string; shopfrontColour?: string; wallSign?: string; wallSignColour?: string; wallSignText?: string;
+  bladeSign?: string; bladeSignColour?: string; bladeSignText?: string;
+  windows?: string; windowColour?: string; windowDensity?: number; hiddenWindows?: [number, number, number][]; door?: string; doorColour?: string};
+
+/** Keep upper facade overrides only while the house has an upper floor. */
+export function houseFloors(house: HouseEdit, sourceFloors: number, addedFloors: number): HouseEdit {
+  const next = {...house};
+  if (addedFloors) next.addedFloors = addedFloors; else delete next.addedFloors;
+  if (sourceFloors + addedFloors === 1) {
+    delete next.facadeUpper; delete next.facadeUpperColour;
+  }
+  return next;
+}
+
+/** Remove the draft basement and its separate finish together. */
+export function houseBasement(house: HouseEdit, add: boolean): HouseEdit {
+  const next = {...house};
+  if (add) next.basement = true;
+  else {
+    delete next.basement; delete next.facadeBasement; delete next.facadeBasementColour;
+  }
+  return next;
+}
 
 type Edits = Pick<EditState, "removed" | "objectSorts" | "heights" | "placed" | "copies" | "paints" | "models" | "surfaces" | "trees" | "houses" | "walls" | "kerbs" | "stitches" | "aiCorrections" | "aiMargins" | "aiLine" | "treeSpacing" | "carDensity">;
 const NONE: Edits = {removed: [], objectSorts: [], heights: [], placed: [], copies: [], paints: [], models: [], surfaces: [], trees: [], houses: [], walls: [], kerbs: [], stitches: [], aiCorrections: [], aiLine: null, aiMargins: [], treeSpacing: null, carDensity: null};
@@ -708,7 +733,8 @@ export class TrackEdits {
   /** The prepared wall settings as one undoable edit. */
   setHouse(edit: HouseEdit) {
     const houses = this.now.houses.filter(h => h.id !== edit.id);
-    if (edit.roof || edit.roofColour || edit.windows || edit.facade || edit.facadeColour || edit.door) houses.push(edit);
+    const {id, ...overrides} = edit;
+    if (Object.values(overrides).some(value => value !== undefined && value !== "")) houses.push({id, ...overrides});
     this.change({...this.edits(), houses});
   }
 

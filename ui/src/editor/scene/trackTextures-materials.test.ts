@@ -55,6 +55,25 @@ test("dual-layer materials load and share all images, keep mask values linear an
   } finally { globalThis.fetch = before; await cleanup(); }
 });
 
+test("facade finishes share one linear normal map beside the diffuse colour", async () => {
+  const {data, materialOf, view, inside, cleanup} = fixture();
+  const make = (name: string) => ({...data.materials[0], name, shader: "ksPerPixelNM", dual_layer: undefined,
+    normal_texture: "keep.dds", facade_tint: [.5, .25, .75] as [number, number, number]});
+  data.materials = [make("stu_pine"), make("stu_lime")];
+  const before = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(dds())) as unknown as typeof fetch;
+  try {
+    const first = materialOf("test", data, 0), second = materialOf("test", data, 1);
+    await Promise.all(inside.pool);
+    expect(first).toBeInstanceOf(THREE.MeshPhongMaterial);
+    expect(first.map!.colorSpace).toBe(THREE.SRGBColorSpace);
+    expect(first.normalMap!.colorSpace).toBe(THREE.NoColorSpace);
+    expect(first.normalMap).toBe(second.normalMap);
+    expect(first.color.toArray()).toEqual([.5, .25, .75]);
+    expect(view.used).toBe(2 * 136 * 2);
+  } finally { globalThis.fetch = before; await cleanup(); }
+});
+
 test("a memory-limited colour blend retains its original base instead of stretching the detail over all ground", async () => {
   const {data, materialOf, view, inside, cleanup} = fixture(400 / 2 ** 30);
   const before = globalThis.fetch;

@@ -16,7 +16,8 @@ from app.paths import ROOT
 
 SCHEMA = 1
 PREPARATION = 1
-CATEGORIES = ("tree", "bush", "grass", "flower", "plant", "rock", "vehicle", "building", "prop", "other")
+CATEGORIES = ("tree", "bush", "grass", "flower", "plant", "rock", "vehicle", "building", "window", "door",
+              "shopfront", "building_sign", "chimney", "prop", "other")
 _gate = threading.RLock()
 _preparing = threading.Lock()
 
@@ -333,6 +334,8 @@ def _provider(asset):
 def catalogue_category(asset):
     """Expand legacy curated tree/other entries using the publisher's model family; retain explicit import categories. Pure."""
     category = asset['category']
+    if asset.get('builtin', {}).get('name') == 'door':
+        return 'door'  # The original generated wooden door keeps its immutable prop package id.
     if category not in ('tree', 'other') or not _provider(asset):
         return category
     filename = Path(asset.get('model', {}).get('filename', '')).stem
@@ -376,6 +379,6 @@ def listing(query="", category="", offset=0, limit=40):
                 items.append({**{k: asset[k] for k in ("id", "name", "tags", "metres_per_unit", "anchor", "collision", "geometry")},
                               'category': kind, 'creator': asset.get('creator') or _provider(asset),
                               'source_url': asset.get('source_url', ''), 'license': asset.get('license', ''),
-                              **{k: asset[k] for k in ("builtin", "native_tree", "native_car") if k in asset}})
+                              **{k: asset[k] for k in ("builtin", "native_tree", "native_car", "native_window", "native_door") if k in asset}})
     items.sort(key=lambda item: (item["name"].casefold(), item["id"]))
     return {"items": items[offset:offset + limit], "total": len(items), "offset": offset, 'categories': list(CATEGORIES)}

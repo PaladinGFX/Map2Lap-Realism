@@ -94,14 +94,14 @@ def _winter_bank(bank, target):
         temporary.unlink(missing_ok=True)
 
 
-def placement_rows(script):
+def placement_rows(script, columns=(13, 14)):
     """The numeric fields in a generated CSP placement block, or None for an unknown format. Pure."""
     prefix = "local placements = [[\n"
     body, separator, _loader = script.removeprefix(prefix).partition("\n]]\n")
     if not script.startswith(prefix) or not separator:
         return None
     rows = [line.split() for line in body.splitlines()]
-    return rows if all(len(row) in (13, 14) for row in rows) else None
+    return rows if all(len(row) in columns for row in rows) else None
 
 
 def seasonal_script(track, winter):
