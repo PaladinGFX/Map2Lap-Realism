@@ -50,13 +50,14 @@ class MaterialUpdatesTest(unittest.TestCase):
                 make_release.embedded_python(tmp)
             self.assertFalse(Path(tmp, "python/Lib/site-packages/bin").exists())
 
-    def test_neither_system_packages_user_assets_even_if_accidentally_tracked(self):
+    def test_neither_system_packages_user_assets_or_developer_output_even_if_tracked(self):
         with tempfile.TemporaryDirectory() as temporary:
-            for name in ("src/server.py", "library/materials/own/asset.json"):
+            names = ("src/server.py", "library/materials/own/asset.json", "out/release-notes.md")
+            for name in names:
                 path = Path(temporary, name)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("own", encoding="utf-8")
-            result = mock.Mock(stdout=b"src/server.py\0library/materials/own/asset.json\0")
+            result = mock.Mock(stdout="\0".join(names).encode() + b"\0")
             with mock.patch.object(make_release, "HERE", temporary), mock.patch.object(make_release.subprocess, "run", return_value=result):
                 for system in ("win", "linux"):
                     self.assertEqual(["src/server.py"], make_release.files(system))
