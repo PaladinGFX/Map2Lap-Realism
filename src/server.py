@@ -48,6 +48,7 @@ from app import kunostracks, lobby, lobbydigest, lobbyfresh  # noqa: E402
 from server_editor import EditorHandlers, IMAGE_TYPES  # noqa: E402
 from server_library import LibraryHandlers, MATERIAL_UPLOADS  # noqa: E402
 from server_roadtools import RoadToolHandlers  # noqa: E402
+from scenery import satellite  # noqa: E402
 from track import ailinestate, dnfparking, fastlane, kn5, obj_to_kn5, route_race  # noqa: E402
 
 PORT = 8800
@@ -108,18 +109,32 @@ def build_log(name, clean):
 
 
 def run_build(args, name, clean, started, terrain_cell_m=2, parked_cars=True, tree_spacing_m=0, ground_quality="sd",
-              auto_stitch=False, generate_ai_line=True, infer_sidewalks=True):
+              auto_stitch=False, generate_ai_line=True, infer_sidewalks=True,
+              ground_mode="procedural", satellite_zoom="auto", local_dem_paths=(), local_dem_feather_m=80.0,
+              local_ortho_paths=(), road_smoothing=0.0, road_crown_pct=0.0):
     model = Path(settings.ac_path(), "content", "tracks", name, name + ".kn5")
     with ailanejobs.changing(model, drain=True):
-        _run_build(args, name, clean, started, terrain_cell_m, parked_cars, tree_spacing_m, ground_quality, auto_stitch, generate_ai_line, infer_sidewalks)
+        _run_build(args, name, clean, started, terrain_cell_m, parked_cars, tree_spacing_m, ground_quality,
+                   auto_stitch, generate_ai_line, infer_sidewalks, ground_mode, satellite_zoom,
+                   local_dem_paths, local_dem_feather_m, local_ortho_paths, road_smoothing, road_crown_pct)
 
 
-def _run_build(args, name, clean, started, terrain_cell_m, parked_cars, tree_spacing_m, ground_quality, auto_stitch, generate_ai_line, infer_sidewalks):
+def _run_build(args, name, clean, started, terrain_cell_m, parked_cars, tree_spacing_m, ground_quality,
+               auto_stitch, generate_ai_line, infer_sidewalks,
+               ground_mode="procedural", satellite_zoom="auto", local_dem_paths=(), local_dem_feather_m=80.0,
+               local_ortho_paths=(), road_smoothing=0.0, road_crown_pct=0.0):
     code, result, keep, pid = None, None, None, None
     try:
         keep = build_log(name, clean)
-        options = {"terrain_cell_m": terrain_cell_m, "parked_cars": parked_cars, "tree_spacing_m": tree_spacing_m, "ground_quality": ground_quality,
-                   "infer_sidewalks": infer_sidewalks, "auto_stitch": auto_stitch, "generate_ai_line": generate_ai_line}
+        options = {
+            "terrain_cell_m": terrain_cell_m, "parked_cars": parked_cars, "tree_spacing_m": tree_spacing_m,
+            "ground_quality": ground_quality, "infer_sidewalks": infer_sidewalks,
+            "auto_stitch": auto_stitch, "generate_ai_line": generate_ai_line,
+            "ground_mode": ground_mode, "satellite_zoom": satellite_zoom,
+            "local_dem_paths": local_dem_paths, "local_dem_feather_m": local_dem_feather_m,
+            "local_ortho_paths": local_ortho_paths, "road_smoothing": road_smoothing,
+            "road_crown_pct": road_crown_pct,
+        }
         p = subprocess.Popen([named.exe("build"), "-u", os.path.join(SRC, "generator.py"), "--result", *args], cwd=ROOT,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                              errors="replace", env={**named.child_env(), "PYTHONIOENCODING": "utf-8",
@@ -234,11 +249,39 @@ def browse_folder(start):
         return system.browse_folder(start)
 
 
+def browse_geotiffs():
+    """Open native multi-file picker for GeoTIFF DEM / orthophoto selection, one at a time."""
+    with dialog_lock:
+        picked = system.pick_files("Select GeoTIFF files", (("GeoTIFF", "*.tif *.tiff"), ("All files", "*")))
+    return _validated_geotiffs(picked)
+
+
+def _validated_geotiffs(paths):
+    """Validate selected GeoTIFF file paths exist and carry .tif/.tiff extension."""
+    if not isinstance(paths, (list, tuple)):
+        raise ValueError("GeoTIFF selection must be a list of file paths")
+    out = []
+    for raw in paths:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("GeoTIFF path cannot be empty")
+        p = os.path.normpath(raw.strip())
+        if not os.path.isfile(p):
+            raise ValueError(f"GeoTIFF file not found: {os.path.basename(p)}")
+        if not p.lower().endswith((".tif", ".tiff")):
+            raise ValueError(f"Expected a .tif or .tiff file: {os.path.basename(p)}")
+        out.append(p)
+    return out
+
+
 def settings_view():
     path, s = settings.ac_path(), settings.load()
+    has_key = bool(s.get("satellite_api_key"))
     return {"ac_path": path, "ac_ok": settings.is_ac(path), "clean": s["clean"], "cores": s["cores"],
             "cache_gb": s["cache_gb"], "car": s["car"], "debug_app": s["debug_app"], "weather_effects": s["weather_effects"],
-            "threads": os.cpu_count() or 2, "version": version.VERSION}
+            "threads": os.cpu_count() or 2, "version": version.VERSION,
+            "satellite_provider": s.get("satellite_provider", "esri"),
+            "satellite_url": s.get("satellite_url") or "",
+            "satellite_api_key_set": has_key, "has_satellite_api_key": has_key}
 
 
 def saved_in_editor(name):
@@ -259,16 +302,25 @@ def new_job(title, area, width, options):
 
 
 def start_build(name, title, points, width, area, terrain_cell_m=2, parked_cars=True, tree_spacing_m=0, ground_quality="sd",
-                kind="route", *, circuit_source=None, ai_source=None, auto_stitch=False, generate_ai_line=True, infer_sidewalks=True):
+                kind="route", *, circuit_source=None, ai_source=None, auto_stitch=False, generate_ai_line=True, infer_sidewalks=True,
+                ground_mode="procedural", satellite_zoom="auto", local_dem_paths=(), local_dem_feather_m=80.0,
+                local_ortho_paths=(), road_smoothing=0.0, road_crown_pct=0.0):
     """Start a build (new and rebuild); returns (HTTP code, response)."""
     if not settings.is_ac(settings.ac_path()):
         return 400, {"error": "Assetto Corsa folder not found: set it in Settings"}
     if not area and len(points) < 2:
         return 400, {"error": "Set a start and a finish, or draw an area"}
     try:
-        options = buildoptions.checked({"terrain_cell_m": terrain_cell_m, "parked_cars": parked_cars,
-                                        "tree_spacing_m": tree_spacing_m, "ground_quality": ground_quality,
-                                        "infer_sidewalks": infer_sidewalks, "auto_stitch": auto_stitch, "generate_ai_line": generate_ai_line, "area": area})
+        options = buildoptions.checked({
+            "terrain_cell_m": terrain_cell_m, "parked_cars": parked_cars,
+            "tree_spacing_m": tree_spacing_m, "ground_quality": ground_quality,
+            "infer_sidewalks": infer_sidewalks, "auto_stitch": auto_stitch,
+            "generate_ai_line": generate_ai_line, "area": area,
+            "ground_mode": ground_mode, "satellite_zoom": satellite_zoom,
+            "local_dem_paths": local_dem_paths, "local_dem_feather_m": local_dem_feather_m,
+            "local_ortho_paths": local_ortho_paths, "road_smoothing": road_smoothing,
+            "road_crown_pct": road_crown_pct,
+        })
     except ValueError as e:
         return 400, {"error": str(e)}
     s = settings.load()
@@ -286,6 +338,8 @@ def start_build(name, title, points, width, area, terrain_cell_m=2, parked_cars=
         args += ["--width", str(float(width or 100)), "--", *(f"{la},{lo}" for la, lo in points)]
     if clean:
         args.insert(0, "--clean")
+    plan_options = {k: v for k, v in options.items()
+                    if k in buildoptions.LEGACY_KEYS or v != buildoptions.DEFAULTS[k]}
     with lock:
         if job["state"] in ("running", "stopping"):
             return 409, {"error": "A build is already running"}
@@ -301,12 +355,17 @@ def start_build(name, title, points, width, area, terrain_cell_m=2, parked_cars=
             return 409, {"error": "The map data is being cleared, try again in a moment"}
         if updater.state["state"] in ("downloading", "restarting"):
             return 409, {"error": "Map2Lap is installing an update"}
-        job.update(new_job(title, area, width, options))
+        job.update(new_job(title, area, width, plan_options))
         started = job["started"]
         plan = job["plan"]
+    thread_kw = {"infer_sidewalks": options["infer_sidewalks"], "auto_stitch": options["auto_stitch"],
+                 "generate_ai_line": options["generate_ai_line"]}
+    for k in buildoptions.REALISM_KEYS:
+        if options[k] != buildoptions.DEFAULTS[k]:
+            thread_kw[k] = options[k]
     threading.Thread(target=run_build, args=(args, name, clean, started, options["terrain_cell_m"],
                                            options["parked_cars"], options["tree_spacing_m"], options["ground_quality"]),
-                     kwargs={"infer_sidewalks": options["infer_sidewalks"], "auto_stitch": options["auto_stitch"], "generate_ai_line": options["generate_ai_line"]}, daemon=True).start()
+                     kwargs=thread_kw, daemon=True).start()
     return 200, {"ok": True, "plan": plan}
 
 
@@ -957,7 +1016,10 @@ def lobby_build(lobby_id):
     status, answer = start_build(track, code["title"] or view.get("title") or track, code.get("points") or [],
                                  code.get("width"), code.get("area"), code["terrain_cell_m"], code["parked_cars"],
                                  code["tree_spacing_m"], code["ground_quality"], kind=code.get("kind", "route"),
-                                 infer_sidewalks=code["infer_sidewalks"], auto_stitch=code["auto_stitch"], generate_ai_line=code["generate_ai_line"])
+                                 infer_sidewalks=code["infer_sidewalks"], auto_stitch=code["auto_stitch"],
+                                 generate_ai_line=code["generate_ai_line"],
+                                 ground_mode=code["ground_mode"], satellite_zoom=code["satellite_zoom"],
+                                 road_smoothing=code["road_smoothing"], road_crown_pct=code["road_crown_pct"])
     if status != 200:
         raise multiplayer.Refused(answer.get("error") or "The build could not start.", status)
     # The build is already running locally. Its completion still needs a checksum and report after a timeout.
@@ -2106,6 +2168,28 @@ class Handler(EditorHandlers, LibraryHandlers, RoadToolHandlers, BaseHTTPRequest
                     if not isinstance(body['weather_effects'], bool):
                         return self._send(400, {"error": "Weather effects must be on or off"})
                     new['weather_effects'] = body['weather_effects']
+                if "satellite_provider" in body:
+                    prov = body["satellite_provider"]
+                    if prov not in ("esri", "custom"):
+                        return self._send(400, {"error": "Satellite provider must be esri or custom"})
+                    new["satellite_provider"] = prov
+                if "satellite_url" in body:
+                    raw_url = body["satellite_url"]
+                    if raw_url is None or (isinstance(raw_url, str) and not raw_url.strip()):
+                        new["satellite_url"] = None
+                    else:
+                        try:
+                            new["satellite_url"] = satellite.validate_template(raw_url)
+                        except ValueError as e:
+                            return self._send(400, {"error": str(e)})
+                if "satellite_api_key" in body:
+                    raw_key = body["satellite_api_key"]
+                    if raw_key is None or (isinstance(raw_key, str) and not raw_key.strip()):
+                        new["satellite_api_key"] = None
+                    elif isinstance(raw_key, str):
+                        new["satellite_api_key"] = raw_key.strip()
+                    else:
+                        return self._send(400, {"error": "Satellite API key must be text"})
                 s = settings.save(new)
                 if "debug_app" in new or ("ac_path" in new and s["debug_app"]):   # (into a newly set AC folder too)
                     try:
@@ -2118,6 +2202,16 @@ class Handler(EditorHandlers, LibraryHandlers, RoadToolHandlers, BaseHTTPRequest
                     self._send(200, {"path": browse_folder(settings.ac_path())})
                 except system.NoPicker as e:
                     self._send(409, {"error": str(e)})
+            elif self.path == "/api/browse-geotiff":
+                try:
+                    if isinstance(body, dict) and "paths" in body:
+                        self._send(200, {"paths": _validated_geotiffs(body["paths"])})
+                    else:
+                        self._send(200, {"paths": browse_geotiffs()})
+                except system.NoPicker as e:
+                    self._send(409, {"error": str(e)})
+                except ValueError as e:
+                    self._send(400, {"error": str(e)})
             elif self.path == "/api/build":
                 name = generator.slug(body.get("name") or "route")
                 mode = {"kind": "circuit"} if body.get("kind") == "circuit" else {}
@@ -2125,7 +2219,15 @@ class Handler(EditorHandlers, LibraryHandlers, RoadToolHandlers, BaseHTTPRequest
                                         body.get("width", 100), body.get("area"), body.get("terrain_cell_m", 2),
                                         body.get("parked_cars", True), body.get("tree_spacing_m", 0),
                                         body.get("ground_quality", "sd"), auto_stitch=body.get("auto_stitch", False),
-                                        infer_sidewalks=body.get("infer_sidewalks", True), generate_ai_line=body.get("generate_ai_line", True), **mode))
+                                        infer_sidewalks=body.get("infer_sidewalks", True),
+                                        generate_ai_line=body.get("generate_ai_line", True),
+                                        ground_mode=body.get("ground_mode", "procedural"),
+                                        satellite_zoom=body.get("satellite_zoom", "auto"),
+                                        local_dem_paths=body.get("local_dem_paths", ()),
+                                        local_dem_feather_m=body.get("local_dem_feather_m", 80.0),
+                                        local_ortho_paths=body.get("local_ortho_paths", ()),
+                                        road_smoothing=body.get("road_smoothing", 0.0),
+                                        road_crown_pct=body.get("road_crown_pct", 0.0), **mode))
             elif self.path == "/api/rebuild":           # a track from "My tracks" with its settings,
                 name = generator.slug(body.get("name") or "")      # replaced or (copy) as a new one next to it
                 info = mytracks.load(os.path.join(settings.ac_path(), "content", "tracks", name))
@@ -2147,7 +2249,14 @@ class Handler(EditorHandlers, LibraryHandlers, RoadToolHandlers, BaseHTTPRequest
                                         body.get("ground_quality", info.get("ground_quality", "sd")),
                                         auto_stitch=body.get("auto_stitch", info.get("auto_stitch", False)),
                                         infer_sidewalks=body.get("infer_sidewalks", info.get("infer_sidewalks", True)),
-                                        generate_ai_line=body.get("generate_ai_line", info.get("generate_ai_line", True)), **mode))
+                                        generate_ai_line=body.get("generate_ai_line", info.get("generate_ai_line", True)),
+                                        ground_mode=body.get("ground_mode", info.get("ground_mode", "procedural")),
+                                        satellite_zoom=body.get("satellite_zoom", info.get("satellite_zoom", "auto")),
+                                        local_dem_paths=body.get("local_dem_paths", info.get("local_dem_paths", ())),
+                                        local_dem_feather_m=body.get("local_dem_feather_m", info.get("local_dem_feather_m", 80.0)),
+                                        local_ortho_paths=body.get("local_ortho_paths", info.get("local_ortho_paths", ())),
+                                        road_smoothing=body.get("road_smoothing", info.get("road_smoothing", 0.0)),
+                                        road_crown_pct=body.get("road_crown_pct", info.get("road_crown_pct", 0.0)), **mode))
             elif self.path == "/api/kunos/play":
                 name, layout = body.get("name"), body.get("layout")
                 if not isinstance(name, str) or name not in kunostracks.LAYOUTS or not isinstance(layout, str):

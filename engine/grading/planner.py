@@ -12,7 +12,7 @@ import roads as roadsmod
 from .settings import (
     ABUT_FILL_ON, APPROACH_ON, BETWEEN_ON, BETWEEN_WALL_CLASSES, CHAIN_ON, CLIP_MARGIN_M, COARSE_EASE_ON, COARSE_MAX_SLOPE, COARSE_MAX_STEP_M,
     COARSE_REACH_M, COARSE_SIGMA_M, CORNERS_ON, JOINT_FILL_ON, JUNCTION_SNAP_ON, JUNCTION_TAPER_M, LONG_PART_M, PLAN_SETS_MAX,
-    PLAN_THREADS, RAIL_GRADE_ON, RAIL_TAG, RETRY_S, SPREAD_CELLS, TUNNEL_TAG, T_MAX,
+    PLAN_THREADS, RAIL_GRADE_ON, RAIL_TAG, RETRY_S, ROAD_SMOOTH, SKIRT_T_MAX_SMOOTH, SPREAD_CELLS, TUNNEL_TAG, T_MAX,
     UNDER_ON, UNGRADED, UNGRADED_MARGIN_M, fell_back
 )
 from .snap import near_portal, road_rank, settle_short_crossings, snap_junctions
@@ -339,6 +339,14 @@ class _Planner(_Ends, _Approaches, _Abutments, _Tunnels):
             # every plan only within the cell's own box, so each stretch of road is planned by one cell (its dips
             # made with every road around: _lower_underpasses); the tunnels' ends graded as before, a part shorter
             # than LONG_PART_M by all of it (TunnelProfiles.ends grades them by the roads' plans alone)
+            if ROAD_SMOOTH > 0.0 and plans:
+                import fast
+                if getattr(fast._ef, "AC_EXPORT_SPLINE_GRADE", 0) >= 1:
+                    for _fid, plan in plans:
+                        if len(plan.xy) >= 2:
+                            plan.tangents = np.asarray(fast._ef.hermite_tangents(
+                                np.ascontiguousarray(np.asarray(plan.xy, np.float64)[:, :2]),
+                                np.ascontiguousarray(np.asarray(plan.z, np.float64))), np.float64)
             if own is not None:
                 quad = self._clip_quad(key)
                 plans = [(fid, piece) for fid, plan in plans for piece in trim_plan(plan, own if quad is None else quad)]
@@ -599,7 +607,8 @@ class _Planner(_Ends, _Approaches, _Abutments, _Tunnels):
         """The map cells whose plans can reach the points."""
         lat = np.asarray(lat, np.float64)
         lon = np.asarray(lon, np.float64)
-        pad = (T_MAX + 40.0) / 111320.0
+        pad_t = max(T_MAX, SKIRT_T_MAX_SMOOTH) if ROAD_SMOOTH > 0.0 else T_MAX
+        pad = (pad_t + 40.0) / 111320.0
         padlon = pad / max(0.05, math.cos(math.radians(float(np.mean(lat)))))
         keys = mapcells.cells_for_points(lat, lon, pad, padlon)
         if len(keys) > SPREAD_CELLS:        # points far apart: only the cells around them

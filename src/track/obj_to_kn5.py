@@ -1208,7 +1208,11 @@ def convert(obj_path, kn5_path, anchor_path=None, log=print, parts=None, prepare
         shutil.rmtree(chunk_dir, ignore_errors=True)
     from track import groundnormals
     groundnormals.write(kn5_path)
-    if (anchor or {}).get("ground_quality", "sd") == "hd":
+    ground_mode = (anchor or {}).get("ground_mode", os.environ.get("BNE_GROUND_MODE", "procedural"))
+    if ground_mode in ("satellite", "hybrid"):
+        from track import groundquality
+        groundquality.write_realism(kn5_path, parts, ground_mode, log)
+    elif (anchor or {}).get("ground_quality", "sd") == "hd":
         from track import groundquality
         groundquality.write(kn5_path, parts, log)
     objectlist.write(kn5_path, objectlist.merged([r[3] for r in results], [r[0] for r in results]), objectlist.collect_treefx(parts))

@@ -3,11 +3,12 @@ import {useEffect, useEffectEvent, useRef, useState} from "react";
 import {post} from "../api";
 import {shortName, slug} from "../format";
 import type {Box, BuildOptions, CodeContent, LatLon, Mode, Place} from "../types";
+import {codeOptionsOf, NEW_TRACK_OPTIONS, optionsFromCode, WIDTH_RANGE} from "./useBuild";
 
+export {WIDTH_RANGE};
 export const MAX_KM = 500;
 const TILE_M = 256;
 const CODE_WAIT_MS = 300;       // (a code is made after typing in the name or moving the slider stops)
-export const WIDTH_RANGE = [30, 400, 10] as const;
 
 export interface Point {
   id: number;
@@ -69,7 +70,7 @@ export function useNewTrack(onTouch: () => void, onShowNew: () => void, onMove: 
   const [mode, setModeState] = useState<Mode>("route");
   const [title, setTitleState] = useState("My Route");
   const [width, setWidthState] = useState(100);
-  const [options, setOptionsState] = useState<BuildOptions>({infer_sidewalks: true, terrain_cell_m: 2, parked_cars: true, tree_spacing_m: 2, ground_quality: "sd", auto_stitch: false, generate_ai_line: true});
+  const [options, setOptionsState] = useState<BuildOptions>(NEW_TRACK_OPTIONS);
   const [points, setPoints] = useState<Point[]>([]);
   const [area, setArea] = useState<Box | null>(null);
   const [draft, setDraft] = useState<Box | null>(null);     // the box while drawn or resized
@@ -156,8 +157,9 @@ export function useNewTrack(onTouch: () => void, onShowNew: () => void, onMove: 
   }, [points]);
 
   // --- its track code (made by the server: trackcode.py) ---
-  const makes = mode === "area" ? area && {title: title.trim(), area, ...options}
-    : (circuit ? lap : openRoute)?.coords && positions.length >= 2 ? {title: title.trim(), width, ...pinBody, ...options} : null;
+  const portable = codeOptionsOf(options);
+  const makes = mode === "area" ? area && {title: title.trim(), area, ...portable}
+    : (circuit ? lap : openRoute)?.coords && positions.length >= 2 ? {title: title.trim(), width, ...pinBody, ...portable} : null;
   const makesKey = makes ? JSON.stringify(makes) : "";
   const code = madeCode?.key === makesKey ? madeCode.code : "";
 
@@ -288,8 +290,7 @@ export function useNewTrack(onTouch: () => void, onShowNew: () => void, onMove: 
     onShowNew();
     clearSelection();
     setModeState(c.area ? "area" : c.kind === "circuit" ? "circuit" : "route");
-    setOptionsState({infer_sidewalks: c.infer_sidewalks ?? true, terrain_cell_m: c.terrain_cell_m ?? 2, parked_cars: c.parked_cars ?? true, tree_spacing_m: c.tree_spacing_m ?? 0, ground_quality: c.ground_quality ?? "sd",
-                     auto_stitch: c.auto_stitch ?? false, generate_ai_line: c.generate_ai_line ?? true});
+    setOptionsState(optionsFromCode(c));
     if (c.title) {
       setTitleState(c.title);
       titleAuto.current = false;

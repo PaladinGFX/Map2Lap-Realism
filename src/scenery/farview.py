@@ -24,12 +24,13 @@ from PIL import Image
 
 from app.paths import ROOT
 from track import make_obj, parallel      # (make_obj first: sets the path to the BeamNG.Earth server)
-from scenery import dryness, groundcover
+from scenery import dryness, groundcover, satellite
 
 import dem as demmod        # noqa: E402
 import farfield             # noqa: E402
 import geodesy              # noqa: E402
 import heightmap            # noqa: E402
+import localdem             # noqa: E402
 import mapdata              # noqa: E402
 import netfetch             # noqa: E402
 
@@ -117,9 +118,13 @@ def _box_dist(bbox, boxes):
                           np.maximum(0.0, np.maximum(boxes[:, 1] - y1, y0 - boxes[:, 3]))).min())
 
 
-def _init(cache_dir, tex_dir, core, tiles_dir=None):
+def _init(cache_dir, tex_dir, core, tiles_dir=None, ground_mode="procedural", ortho_paths=()):
     _w["dry"] = dryness.load(tiles_dir) if tiles_dir else None
     net = netfetch.Fetcher(offline=False)
+    _w["net"] = net
+    _w["ground_mode"] = ground_mode
+    _w["sat_cache"] = os.path.join(cache_dir, "satellite")
+    _w["ortho"] = satellite.LocalOrtho(ortho_paths) if ortho_paths else None
     _w["dem"] = demmod.Dem(os.path.join(cache_dir, "dem"), fetcher=net)
     _w["md"] = mapdata.MapData(cache_dir, fetcher=net)
     _w["core"], _w["boxes"] = set(core), _boxes(core)
@@ -227,13 +232,24 @@ def _texture(lat0, lon0, level, i, j, near, path):
     n = TEX_PX if near else TEX_FAR_PX
     x0, y0 = i * S, j * S
     frame = geodesy.EnuFrame(lat0, lon0)
+    msgs = []
+    if _w.get("ground_mode") in ("satellite", "hybrid"):
+        try:
+            rgb, _used = satellite.render_enu(
+                frame, x0, y0, S, n,
+                fetcher=_w.get("net"), cache_dir=_w.get("sat_cache"), max_zoom=15,
+                ortho=_w.get("ortho"), tone=True,
+            )
+            Image.fromarray(rgb, "RGB").save(path, quality=90)
+            return True, msgs
+        except Exception as e:
+            msgs.append(f"Distant terrain {level},{i},{j}: satellite unavailable, falling back ({type(e).__name__})")
     px = (np.arange(n) + 0.5) * S / n
     x, y = np.meshgrid(x0 + px, y0 + S - px)
     lat, lon, _ = frame.enu_to_geodetic(x, y)
     lon += 360 * np.rint((lon0 - lon) / 360)    # keep the sampled window local across the date line
     overview = _overview_for_texel(S / n)
     bounds = (lon.min(), lat.min(), lon.max(), lat.max())
-    msgs = []
     try:
         raster = parallel.retry_locked(lambda: _w["md"].rasters.worldcover_box(bounds, overview))
     except Exception as e:
@@ -293,7 +309,9 @@ def build(tiles_dir, obj_dir, log=print, progress=None):
     log(f"Distant terrain: {len(tiles)} tiles up to {RADIUS_M / 1000:.0f} km, {len(materials)} coloured squares, "
         f"{n} processes ...")
     field_dir = tiles_dir if anc.get("ground_quality", "sd") == "sd" else None
-    with parallel.pool(n, _init, (os.path.join(ROOT, "cache"), tex_dir, sorted(core), field_dir)) as ex:
+    ground_mode = anc.get("ground_mode", os.environ.get("BNE_GROUND_MODE", "procedural"))
+    ortho_paths = anc.get("local_ortho_paths") or localdem.parse_paths(os.environ.get("BNE_LOCAL_ORTHO_PATHS", ""))
+    with parallel.pool(n, _init, (os.path.join(ROOT, "cache"), tex_dir, sorted(core), field_dir, ground_mode, tuple(ortho_paths))) as ex:
         futs = [ex.submit(_tile, anc["lat"], anc["lon"], t.level, t.i, t.j, anc["dem_zoom"]) for t in tiles]
         texs = {ex.submit(_texture, anc["lat"], anc["lon"], *key, key in near, os.path.join(tex_dir, name + ".jpg")): key
                 for key, name in materials.items()}

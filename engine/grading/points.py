@@ -4,11 +4,12 @@ import numpy as np
 import acgrid
 
 from .settings import (
-    ABUT_NEAR_M, BESIDE_LEVEL_FROM_M, BESIDE_LEVEL_TO_M, BLEND_R, BUCKET, CHAIN_JOIN_M, CORE_FADE_M, SEP_FROM_M, SEP_FULL_M, SEP_ON, SHARP_STEP_M, SIDE_FADE_M,
-    SLOPE_RUN, T_MAX, T_MIN, VERTEX_STEP, WALL_AHEAD_M, WALL_CUT_M, WALL_FLAT_M, WALL_T_M, YIELD_FADE_M,
-    YIELD_GATE_FROM_M, YIELD_GATE_TO_M, YIELD_NEAR_M
+    ABUT_NEAR_M, BESIDE_LEVEL_FROM_M, BESIDE_LEVEL_TO_M, BLEND_R, BUCKET, CHAIN_JOIN_M, CORE_FADE_M, ROAD_CROWN_PCT,
+    ROAD_SMOOTH, SEP_FROM_M, SEP_FULL_M, SEP_ON, SHARP_STEP_M, SIDE_FADE_M, SKIRT_SLOPE_RUN_SMOOTH,
+    SKIRT_T_MAX_SMOOTH, SLOPE_RUN, T_MAX, T_MIN, VERTEX_STEP, WALL_AHEAD_M, WALL_CUT_M, WALL_FLAT_M, WALL_T_M,
+    YIELD_FADE_M, YIELD_GATE_FROM_M, YIELD_GATE_TO_M, YIELD_NEAR_M
 )
-from .profiles import UNDER_DECK_GRADE_M, UNDER_DECK_MIN_M
+from .profiles import UNDER_DECK_GRADE_M, UNDER_DECK_MIN_M, _compute_crown, _t_max_eff
 
 
 def _end_onward(p, e):
@@ -61,13 +62,14 @@ def _past_segments(p):
             continue
         end, u, zp, g, b = got
         under = getattr(p, "under", (False, False))[e]
-        d = np.arange(VERTEX_STEP if under else 0.0, p.half + T_MAX + VERTEX_STEP, VERTEX_STEP)
+        t_max_eff = _t_max_eff()
+        d = np.arange(VERTEX_STEP if under else 0.0, p.half + t_max_eff + VERTEX_STEP, VERTEX_STEP)
         if p.tunnel and p.abut[e] and not under:
             # Gallery stations come from the tunnel solver. Balance its shorter
             # terminal face with a segment of the same length across the deck.
             line = p.xy if e == 0 else p.xy[::-1]
             arc = np.r_[0., np.linalg.norm(np.diff(line, axis=0), axis=1).cumsum()]
-            reach = p.half + T_MAX
+            reach = p.half + t_max_eff
             d = np.r_[arc[:np.searchsorted(arc, reach)], np.arange(arc[-1] + VERTEX_STEP, reach, VERTEX_STEP), reach]
         if len(d) < 2:
             continue
@@ -186,7 +188,7 @@ def _beside_masks(p, op, t, q):
     """Per sample (t, q) of the narrow Plan p: (within reach of the wider Plan op, near a node they share). Read-only: every
     pack holding the two reads the same ones. Pure."""
     # (within reach: the narrow road's blend (its half and T_MAX) touches the wider one's carriageway)
-    reach = getattr(op, "road_half", op.half) + p.half + T_MAX
+    reach = getattr(op, "road_half", op.half) + p.half + _t_max_eff()
     near = np.zeros(len(t), bool)
     node = np.zeros(len(t), bool)
     oxy = np.asarray(op.xy, np.float64)[:, :2]
@@ -286,9 +288,24 @@ def grade_points(px, py, base, plans, lift=0.0, upper=False):
                     if len(near):
                         covered[near] |= fast._ef.points_inside(ring, xy[near])
                 extra["covered"] = covered
+    smooth_val = max(0.0, min(1.0, float(ROAD_SMOOTH)))
+    slope_run_eff = SLOPE_RUN + smooth_val * (SKIRT_SLOPE_RUN_SMOOTH - SLOPE_RUN)
+    t_max_eff = T_MAX + smooth_val * (SKIRT_T_MAX_SMOOTH - T_MAX)
+    if (smooth_val > 0.0 or ROAD_CROWN_PCT > 0.0) and (getattr(fast._ef, "AC_EXPORT_SPLINE_GRADE", 0) >= 1
+                                                      or getattr(fast._ef, "AC_EXPORT_CROWN", 0) >= 1):
+        ga, gb, crown, crown_b = pack.near_spline(px.min(), py.min(), px.max(), py.max())
+        if smooth_val > 0.0 and getattr(fast._ef, "AC_EXPORT_SPLINE_GRADE", 0) >= 1:
+            if ga is not None and gb is not None:
+                extra["ga"] = np.ascontiguousarray(ga, f64)
+                extra["gb"] = np.ascontiguousarray(gb, f64)
+            extra["skirt_c2"] = True
+        if ROAD_CROWN_PCT > 0.0 and crown is not None and getattr(fast._ef, "AC_EXPORT_CROWN", 0) >= 1:
+            extra["crown"] = np.ascontiguousarray(crown, f64)
+            if crown_b is not None and getattr(fast._ef, "AC_EXPORT_CROWN", 0) >= 2:
+                extra["crown_b"] = np.ascontiguousarray(crown_b, f64)
     return fast._ef.grade_points(np.ascontiguousarray(px, f64), np.ascontiguousarray(py, f64),
                                  np.ascontiguousarray(base, f64), A, B, ZA, ZB, H, RH, RID, AB, CUT, BA, BB, float(lift),
-                                 float(SLOPE_RUN), float(T_MIN), float(T_MAX), float(BLEND_R), float(BUCKET),
+                                 float(slope_run_eff), float(T_MIN), float(t_max_eff), float(BLEND_R), float(BUCKET),
                                  float(WALL_CUT_M), float(WALL_T_M), float(WALL_FLAT_M), float(WALL_AHEAD_M),
                                  bool(SEP_ON), float(SEP_FROM_M), float(SEP_FULL_M), float(CORE_FADE_M),
                                  float(SIDE_FADE_M), float(SHARP_STEP_M), **extra)
@@ -346,6 +363,59 @@ class PlanPack:
         self.yl = _yield_strength([p for _k, p in rows], self.box, nseg)
         self.bw = _beside_strength([p for _k, p in rows], self.box, nseg)
         self.tun = np.repeat(np.array([getattr(p, "tunnel", False) for _k, p in rows], np.uint8), nseg)
+        smooth_val = max(0.0, min(1.0, float(ROAD_SMOOTH)))
+        crown_pct = max(0.0, min(3.0, float(ROAD_CROWN_PCT)))
+        self.ga = self.gb = self.crown = self.crown_b = None
+        if smooth_val > 0.0:
+            import fast
+            if getattr(fast._ef, "AC_EXPORT_SPLINE_GRADE", 0) >= 1:
+                tans = []
+                for _k, p in rows:
+                    tg = getattr(p, "tangents", None)
+                    if tg is None:
+                        tg = fast._ef.hermite_tangents(
+                            np.ascontiguousarray(np.asarray(p.xy, f64)[:, :2]),
+                            np.ascontiguousarray(np.asarray(p.z, f64)))
+                    tans.append(np.asarray(tg, f64))
+                tan_all = np.concatenate(tans)
+                self.ga = np.ascontiguousarray(tan_all[ia])
+                self.gb = np.ascontiguousarray(tan_all[ia + 1])
+        if crown_pct > 0.0:
+            crs = []
+            for _k, p in rows:
+                cr_p = getattr(p, "crown", None)
+                if cr_p is not None:
+                    cr_p = np.asarray(cr_p, f64).copy()
+                elif getattr(p, "tunnel", False):
+                    cr_p = np.zeros(len(p.xy), f64)
+                else:
+                    grow = tuple(int(v) for v in getattr(p, "under", (False, False)))
+                    cr_p = _compute_crown(p.xy, getattr(p, "bank", None), getattr(p, "abut", (False, False)),
+                                          grow, crown_pct, False)
+                portals = getattr(p, "portals", (None, None))
+                if portals[0] is not None or portals[1] is not None:
+                    s_arc = np.r_[0.0, np.cumsum(np.hypot(*np.diff(np.asarray(p.xy, f64)[:, :2], axis=0).T))]
+                    flat = min(2.0 * VERTEX_STEP, 0.6 * ABUT_NEAR_M)
+                    span = max(ABUT_NEAR_M - flat, 1.0)
+                    if portals[0] is not None:
+                        u0 = np.clip((s_arc - flat) / span, 0.0, 1.0)
+                        cr_p = cr_p * (u0 * u0 * (3.0 - 2.0 * u0))
+                    if portals[1] is not None:
+                        u1 = np.clip((s_arc[-1] - s_arc - flat) / span, 0.0, 1.0)
+                        cr_p = cr_p * (u1 * u1 * (3.0 - 2.0 * u1))
+                crs.append(cr_p)
+            cr_all = np.concatenate(crs)
+            cr_a = cr_all[ia].copy()
+            cr_b = cr_all[ia + 1].copy()
+            for n, (_k, p) in enumerate(rows):
+                abut = getattr(p, "abut", (False, False))
+                portals = getattr(p, "portals", (None, None))
+                if abut[0] or portals[0] is not None:
+                    cr_a[s0[n]] = 0.0
+                if abut[1] or portals[1] is not None:
+                    cr_b[s0[n + 1] - 1] = 0.0
+            self.crown = np.ascontiguousarray(cr_a)
+            self.crown_b = np.ascontiguousarray(cr_b)
         self.past = np.full(int(s0[-1]), np.nan)
         self._add_past([(n, p) for n, (_k, p) in enumerate(rows)])
         for n, (_, p) in enumerate(rows):
@@ -417,6 +487,15 @@ class PlanPack:
         self.bw = np.r_[self.bw, np.zeros(len(take), np.uint8)]
         self.cut = np.r_[self.cut, np.full((len(take), 6), np.nan)]
         self.past = np.r_[self.past, np.concatenate([s[5] for _n, _p, s in got])]
+        if self.ga is not None:
+            seg_g = np.concatenate([(s[3] - s[2]) / np.maximum(np.hypot(*(s[1] - s[0]).T), 1e-9)
+                                    for _n, _p, s in got])
+            self.ga = np.r_[self.ga, seg_g]
+            self.gb = np.r_[self.gb, seg_g]
+        if self.crown is not None:
+            self.crown = np.r_[self.crown, np.zeros(len(take), f64)]
+        if self.crown_b is not None:
+            self.crown_b = np.r_[self.crown_b, np.zeros(len(take), f64)]
 
     def near(self, x0, y0, x1, y1, with_yield=False):
         """The segment arrays of the plans whose boxes meet (x0, y0, x1, y1), or None; with_yield: their yl, bw, tun and
@@ -434,3 +513,18 @@ class PlanPack:
             return arrs
         sk = keep[self.of]
         return tuple(np.ascontiguousarray(v[sk]) for v in arrs)
+
+    def near_spline(self, x0, y0, x1, y1):
+        """(ga, gb, crown, crown_b) arrays for the segments in near(x0, y0, x1, y1), each None when unused. Pure."""
+        if not self.n:
+            return None, None, None, None
+        bx = self.box
+        keep = ~((bx[:, 2] < x0) | (bx[:, 0] > x1) | (bx[:, 3] < y0) | (bx[:, 1] > y1))
+        if not keep.any():
+            return None, None, None, None
+        sk = None if keep.all() else keep[self.of]
+        def pick(arr):
+            if arr is None:
+                return None
+            return arr if sk is None else np.ascontiguousarray(arr[sk])
+        return pick(self.ga), pick(self.gb), pick(self.crown), pick(self.crown_b)

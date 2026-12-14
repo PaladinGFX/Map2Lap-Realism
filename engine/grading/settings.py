@@ -47,6 +47,14 @@ PLAN_SETS_MAX = 16          # cell sets whose merged plans are kept (Grader._pla
 SPREAD_CELLS = 16           # plans(): more map cells in the points' bbox: only the cells around the points
 T_MIN, T_MAX = 5.0, 12.0    # m, transition back to the natural ground (5: roads close together meet gently)
 SLOPE_RUN = 2.0             # transition = SLOPE_RUN x the height difference (1:2 slope)
+# Longitudinal spline smoothing, parabolic road crown, C2 quintic roadside skirts, and extended LiDAR banking
+# (opt-in via BNE_ROAD_SMOOTH / BNE_ROAD_CROWN or grading.ROAD_SMOOTH / ROAD_CROWN_PCT).
+ROAD_SMOOTH = max(0.0, min(1.0, float(os.environ.get("BNE_ROAD_SMOOTH", "0.0") or "0.0")))
+ROAD_CROWN_PCT = max(0.0, min(3.0, float(os.environ.get("BNE_ROAD_CROWN", "0.0") or "0.0")))
+SKIRT_T_MAX_SMOOTH = 22.0   # m, extended max transition width at ROAD_SMOOTH=1.0
+SKIRT_SLOPE_RUN_SMOOTH = 2.8  # extended embankment slope run at ROAD_SMOOTH=1.0 (1:2.8)
+SMOOTH_VCURV_BASE = 0.012   # m^-1, max vertical curvature |d2z/ds2| in spline smoothing (R >= ~83 m)
+SMOOTH_BANK_CLASSES = ("motorway", "trunk", "primary", "secondary", "tertiary")
 VERTEX_STEP = 4.0           # m between the plan's vertices (segments for the grading pass; linear between: at 16 m a
                             # crest or a sag was a kink every 16 m, 'bumpy roads, worst uphill and at speed' on r/BeamNG,
                             # 2026-10-17: a San Francisco street's slope changed 4.4 % rms per 2 m, 1.2 % at 4 m;

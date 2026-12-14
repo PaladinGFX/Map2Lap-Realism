@@ -21,7 +21,8 @@ FILE = os.path.join(ROOT, "settings.json")
 LOCK = threading.RLock()
 DEFAULTS = {"ac_path": None, "clean": False, "cores": 75, "cache_gb": 20,     # (20 GB: BeamNG.Earth's default)
             "car": None, "debug_app": False, "weather_effects": True,
-            "feedback_key": None, "feedback_seen": {}}
+            "feedback_key": None, "feedback_seen": {},
+            "satellite_provider": "esri", "satellite_url": None, "satellite_api_key": None}
 
 
 def load():

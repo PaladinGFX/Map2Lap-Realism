@@ -32,6 +32,14 @@
 .keys td { padding: 7px 0; color: var(--muted); }
 .keys kbd { display: inline-block; max-width: 100%; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); font: inherit; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.satField { display: flex; flex-direction: column; gap: 4px; }
+.satLabel { font-size: var(--sidebar-note, 12.5px); color: var(--muted); }
+.group .satSelect, .group .satInput { background: var(--panel); }
+.satInput:disabled, .satSelect:disabled { opacity: .55; cursor: default; }
+.satRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.satBtn { height: 38px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; }
+.satBtn:disabled { opacity: .45; cursor: default; }
+.satNote { min-height: 1.4em; }
 @media (max-width: 640px) {
   .viewSettings { grid-template-columns: minmax(0, 1fr); }
   .keys th { width: 120px; padding-right: 12px; }

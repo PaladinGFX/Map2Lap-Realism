@@ -149,3 +149,103 @@ def make_arrows(path):
         _arrow(d, col * cell, 0, cell, kind, False)
         _arrow(d, col * cell, 3 * cell, cell, kind, True)
     img.save(path)
+
+
+def _periodic_octave(px, cells, rng):
+    """Smooth 2D periodic value noise (px x px) in [-1, 1] with exact wrap across all edges."""
+    import numpy as np
+    grid = rng.uniform(-1.0, 1.0, (cells, cells))
+    u = np.arange(px, dtype=np.float32) * (cells / px)
+    i0 = np.floor(u).astype(np.int64) % cells
+    i1 = (i0 + 1) % cells
+    f = u - np.floor(u)
+    f = f * f * (3.0 - 2.0 * f)
+    rows = grid[i0] * (1.0 - f)[:, None] + grid[i1] * f[:, None]
+    return rows[:, i0] * (1.0 - f)[None, :] + rows[:, i1] * f[None, :]
+
+
+def _periodic_fbm(px, octaves, seed):
+    """Multi-octave periodic fractal noise normalized near [-1, 1]. Pure."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    acc = np.zeros((px, px), dtype=np.float32)
+    amp_sum = 0.0
+    for cells, weight in octaves:
+        c = max(2, min(px, int(cells)))
+        acc += _periodic_octave(px, c, rng) * float(weight)
+        amp_sum += float(weight)
+    return acc / max(1e-6, amp_sum)
+
+
+def _tangent_normal(height, strength):
+    """Convert periodic heightfield (H, W) into a seamless +Z tangent-space RGB normal Image. Pure."""
+    import numpy as np
+    dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * float(strength)
+    dy = (np.roll(height, 1, axis=0) - np.roll(height, -1, axis=0)) * float(strength)
+    nz = np.ones_like(dx)
+    inv = 1.0 / np.sqrt(dx * dx + dy * dy + nz * nz)
+    rgb = np.stack([
+        np.clip(128.0 + (-dx * inv) * 127.0, 0.0, 255.0),
+        np.clip(128.0 + (dy * inv) * 127.0, 0.0, 255.0),
+        np.clip(128.0 + (nz * inv) * 127.0, 0.0, 255.0),
+    ], axis=-1).astype(np.uint8)
+    return Image.fromarray(rgb, "RGB")
+
+
+def make_pbr_asphalt(px=SURFACE_PX, seed=101):
+    """Seamless tiled PBR asphalt (RGBA with gloss alpha) and tangent normal map (RGB). Pure."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    macro = _periodic_fbm(px, ((8, 0.5), (16, 0.35), (32, 0.25)), seed)
+    fine = _periodic_fbm(px, ((max(16, px // 8), 0.55), (max(32, px // 4), 0.45)), seed + 1)
+    grain = _periodic_octave(px, max(4, px // 2), rng)
+    h = 0.25 * macro + 0.45 * fine + 0.30 * grain
+    # Slightly lighter (~103) so multiplying by ground txDiffuse road base (~0.90) yields ~93 asphalt brightness.
+    base = np.clip(103.0 + macro * 6.0 + fine * 10.0 + grain * 5.0, 62.0, 148.0)
+    rgb = np.stack([base - 1.0, base - 0.5, base + 1.5], axis=-1)
+    gloss = np.clip(68.0 + fine * 16.0 - macro * 8.0 + grain * 6.0, 24.0, 118.0)
+    rgba = np.dstack([rgb, gloss]).astype(np.uint8)
+    return Image.fromarray(rgba, "RGBA"), _tangent_normal(h, 0.45)
+
+
+def make_pbr_asphalt_standalone(px=SURFACE_PX, seed=101):
+    """Seamless standalone RGB asphalt for bridges/decks matching txDiffuse * txDetailR on terrain. Pure."""
+    import numpy as np
+    rgba, _ = make_pbr_asphalt(px, seed)
+    arr = np.asarray(rgba, np.float32)[..., :3] * 0.90
+    return Image.fromarray(np.clip(arr + 0.5, 0, 255).astype(np.uint8), "RGB")
+
+
+def make_pbr_verge(px=SURFACE_PX, seed=202):
+    """Seamless tiled PBR roadside gravel/shoulder (RGBA with low gloss alpha) and tangent normal map. Pure."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    macro = _periodic_fbm(px, ((8, 0.5), (16, 0.35), (32, 0.25)), seed)
+    pebble = _periodic_fbm(px, ((max(16, px // 6), 0.5), (max(32, px // 3), 0.5)), seed + 1)
+    speck = _periodic_octave(px, max(4, px // 2), rng)
+    h = 0.25 * macro + 0.55 * pebble + 0.20 * speck
+    luma = 134.0 + macro * 10.0 + pebble * 18.0 + speck * 6.0
+    rgb = np.stack([
+        np.clip(luma * 1.04, 70.0, 195.0),
+        np.clip(luma * 0.99, 65.0, 188.0),
+        np.clip(luma * 0.89, 55.0, 175.0),
+    ], axis=-1)
+    gloss = np.clip(18.0 + pebble * 5.0, 6.0, 34.0)
+    rgba = np.dstack([rgb, gloss]).astype(np.uint8)
+    return Image.fromarray(rgba, "RGBA"), _tangent_normal(h, 0.85)
+
+
+def make_hybrid_micro(px=SURFACE_PX, seed=303):
+    """Seamless neutral-mean terrain micro-detail (RGBA with matte gloss) + subtle normal map for Hybrid mode. Pure."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    mid = _periodic_fbm(px, ((16, 0.45), (32, 0.35), (64, 0.20)), seed)
+    fine = _periodic_fbm(px, ((max(32, px // 4), 0.55), (max(64, px // 2), 0.45)), seed + 1)
+    speck = _periodic_octave(px, max(4, px // 2), rng) * 0.4
+    h = 0.40 * mid + 0.45 * fine + 0.15 * speck
+    # High neutral mean (~238/255) preserves satellite orthophoto hues while adding 8 m surface micro-relief.
+    mod = np.clip(238.0 + mid * 10.0 + fine * 11.0 + speck * 4.0, 200.0, 255.0)
+    rgb = np.stack([mod * 0.995, mod, mod * 0.985], axis=-1)
+    gloss = np.clip(18.0 + fine * 4.0, 8.0, 30.0)
+    rgba = np.dstack([rgb, gloss]).astype(np.uint8)
+    return Image.fromarray(rgba, "RGBA"), _tangent_normal(h, 0.35)

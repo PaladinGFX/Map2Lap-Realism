@@ -10,7 +10,25 @@ export interface KunosTrack {
 }
 export type TrackGroup = "built" | "official" | "kunos";
 export type TerrainCell = 1 | 2;
-export interface BuildOptions {infer_sidewalks: boolean; terrain_cell_m: TerrainCell; parked_cars: boolean; tree_spacing_m: number; ground_quality: "sd" | "hd"; auto_stitch: boolean; generate_ai_line: boolean;}
+export type GroundMode = "procedural" | "satellite" | "hybrid";
+export type SatelliteZoom = "auto" | 17 | 18 | 19;
+export type SatelliteProvider = "esri" | "custom";
+export interface BuildOptions {
+  infer_sidewalks: boolean;
+  terrain_cell_m: TerrainCell;
+  parked_cars: boolean;
+  tree_spacing_m: number;
+  ground_quality: "sd" | "hd";
+  auto_stitch: boolean;
+  generate_ai_line: boolean;
+  ground_mode: GroundMode;
+  satellite_zoom: SatelliteZoom;
+  local_dem_paths: string[];
+  local_dem_feather_m: number;
+  local_ortho_paths: string[];
+  road_smoothing: number;
+  road_crown_pct: number;
+}
 export interface BestLap {car: string; time_ms: number;}
 export interface TrackEditorState {draft: number; repair: boolean;}
 /** An official track (My tracks → Map2Lap): the catalog's version, the installed one (null: not installed). */
@@ -77,7 +95,7 @@ export interface BuildResult {
 
 export interface BuildStatus {
   state: "idle" | "running" | "stopping" | "stopped" | "done" | "error";
-  plan?: {title: string; phases: string[]; options: BuildOptions; width?: number} | null;
+  plan?: {title: string; phases: string[]; options: Partial<BuildOptions>; width?: number} | null;
   log?: string[];
   result?: BuildResult | null;
   error?: string | null;
@@ -97,7 +115,11 @@ export interface Settings {
   weather_effects: boolean;
   threads: number;
   version: string;
+  satellite_provider: SatelliteProvider;
+  satellite_url: string | null;
+  satellite_api_key_set?: boolean;
 }
+export type SettingsPatch = Partial<Settings> & {satellite_api_key?: string | null};
 
 export interface Release {
   newer: boolean;

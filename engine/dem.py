@@ -39,6 +39,7 @@ import dsmground
 import fast
 import hrdem as hrdemmod
 import lidarbc as lidarbcmod
+import localdem as localdemmod
 import netfetch
 import polardem
 import staging
@@ -210,7 +211,7 @@ class Dem:
 
     # mem_tiles: decoded float32 512² tiles kept in memory (1 MB each; 512 per docs/V1_2_DESIGN.md §4.3).
     # fetcher: the server's netfetch.Fetcher (shared rate limits); None = a Fetcher of its own.
-    def __init__(self, cache_dir, fetch_workers=16, mem_tiles=None, fetcher=None):
+    def __init__(self, cache_dir, fetch_workers=16, mem_tiles=None, fetcher=None, local_dem=None):
         self.cache_dir = cache_dir
         self.fetcher = fetcher if fetcher is not None else netfetch.Fetcher()
         self.fetcher.register_chain("dem", (MAPTERHORN["url"], AWS["url"]))
@@ -238,6 +239,16 @@ class Dem:
         self.lidarbc_sparse = (lidarbcmod.LidarBC(os.path.join(cache_dir, "lidarbc-sparse"), self.fetcher,
                                                   block=BIAS_BLOCK) if LIDARBC else None)
         self.hrdem_served = set()       # tile keys with HRDEM heights in them (the data credits)
+        if local_dem is not None:
+            self.local_dem = local_dem
+        else:
+            local_paths = localdemmod.parse_paths(os.environ.get("BNE_LOCAL_DEM_PATHS", ""))
+            if local_paths:
+                feather_m = float(os.environ.get("BNE_LOCAL_DEM_FEATHER_M", str(localdemmod.DEFAULT_FEATHER_M)))
+                units = os.environ.get("BNE_LOCAL_DEM_UNITS", "auto")
+                self.local_dem = localdemmod.LocalDem(local_paths, feather_m=feather_m, units=units)
+            else:
+                self.local_dem = None
 
     def _canada(self, key, a):
         """Tile key's heights a with Canada's lidar terrain (hrdem.py) put in where it has data (z13 and deeper)."""
@@ -448,8 +459,10 @@ class Dem:
     def coarse_at(self, lat, lon):
         """Is the elevation at (lat, lon) only the coarse global model (Mapterhorn's file list has nothing deeper than
         GLOBAL_ZOOM under its z6 tile, or none under the z13 tile at (lat, lon): no lidar, ~30 m Copernicus and the
-        like)? False when unknown (no list yet, the z13 tile not to be had) or where the opt-in Canadian lidar reads.
+        like)? False when unknown (no list yet, the z13 tile not to be had) or where local GeoTIFF or Canadian lidar reads.
         grading.ease_coarse."""
+        if getattr(self, "local_dem", None) is not None and self.local_dem.valid_at(float(lat), float(lon)):
+            return False
         idx = self._coverage()
         if idx is None:
             return False
@@ -727,11 +740,15 @@ class Dem:
 
     def _load_tile(self, key):
         """A decoded tile: from the mirror, else made (_make_tile) and, when it is all Mapterhorn's data as it will
-        stay (no failover, no fetch failed on the way), written to the mirror."""
-        got = self._mirror_get(key)
-        if got is not None:
-            self.served.setdefault(key, MAPTERHORN["name"])
-            return got
+        stay (no failover, no fetch failed on the way), written to the mirror. Tiles overlapping local_dem bypass the
+        shared mirror so custom GeoTIFF datums/rasters never pollute the global decoded cache."""
+        local = getattr(self, "local_dem", None)
+        overlaps_local = local is not None and local.covers_tile(*key)
+        if not overlaps_local:
+            got = self._mirror_get(key)
+            if got is not None:
+                self.served.setdefault(key, MAPTERHORN["name"])
+                return got
         prev = getattr(self._local, "partial", False)
         self._local.partial = False
         partial = True
@@ -740,14 +757,27 @@ class Dem:
             partial = self._local.partial
         finally:
             self._local.partial = prev or partial
-        if not partial and a is not None and self.served.get(key) == MAPTERHORN["name"] and MIRROR_MB > 0:
+        if (not overlaps_local and not partial and a is not None
+                and self.served.get(key) == MAPTERHORN["name"] and MIRROR_MB > 0):
             got = self._mirror_put(key, a)
             if got is not None:
                 return got
         return a
 
+    def _local_bias(self, key, a):
+        """Distant tile key's heights a shifted to align cleanly with local GeoTIFF vertical datum."""
+        local = getattr(self, "local_dem", None)
+        if a is None or local is None or key[0] not in BIAS_ZOOMS or not local.covers_tile(*key):
+            return a
+        la, lo = hrdemmod.tile_lat_lon(*key, 32)
+        zh, w = local.sample(la, lo)
+        ok = w > 0.5
+        if ok.sum() < 16:
+            return a
+        return self._shift_to(key, a, la[ok], lo[ok], zh[ok])
+
     def _make_tile(self, key):
-        return self._canada(key, self._make_tile0(key))
+        return self._local_bias(key, self._canada(key, self._make_tile0(key)))
 
     def _make_tile0(self, key):
         z, x, y = key
@@ -979,15 +1009,32 @@ class Dem:
 
     # --- sampling --------------------------------------------------------
     def sample(self, lat, lon, zoom, progress=None):
-        """Bilinear elevation (m) at arbitrary lat/lon arrays from zoom-level tiles. Points from polardem.FROM_LAT
-        (84.9 deg) on (Mapterhorn's heights stop short of 85, Web Mercator at 85.05) come from the Copernicus DEM
-        (polardem.py; 0 m on the Arctic Ocean)."""
+        """Bilinear elevation (m) at arbitrary lat/lon arrays from zoom-level tiles, overlaid with local GeoTIFF DEM
+        at full native resolution where covered."""
         if zoom > max(MAX_ZOOM, FINE_ZOOM):
             raise ValueError(f"zoom {zoom} > {max(MAX_ZOOM, FINE_ZOOM)}")
-        lat = np.asarray(lat, dtype=np.float64)
-        lon = np.asarray(lon, dtype=np.float64)
-        shape = np.broadcast(lat, lon).shape
-        lat, lon = np.broadcast_to(lat, shape).ravel(), np.broadcast_to(lon, shape).ravel()
+        lat_in = np.asarray(lat, dtype=np.float64)
+        lon_in = np.asarray(lon, dtype=np.float64)
+        shape = np.broadcast(lat_in, lon_in).shape
+        lat_b, lon_b = np.broadcast_to(lat_in, shape).ravel(), np.broadcast_to(lon_in, shape).ravel()
+        local = getattr(self, "local_dem", None)
+        use_local = (local is not None and len(lat_b) > 0 and
+                     local.covers_box(float(lat_b.min()), float(lon_b.min()), float(lat_b.max()), float(lon_b.max())))
+        try:
+            out = self._sample_global(lat_b, lon_b, zoom, progress)
+        except DemUnavailable:
+            if not use_local:
+                raise
+            z_loc, w_loc = local.sample(lat_b, lon_b)
+            if not (w_loc >= 1.0 - 1e-6).all():
+                raise
+            return z_loc.reshape(shape)
+        if use_local:
+            out = local.blend(lat_b, lon_b, out)
+        return out.reshape(shape)
+
+    def _sample_global(self, lat, lon, zoom, progress=None):
+        """Global Web-Mercator / polar DEM bilinear sampling for flattened 1D lat/lon arrays."""
         out = np.zeros(lat.shape, np.float64)
         valid = np.abs(lat) < polardem.FROM_LAT
         if not valid.all():                 # the polar caps: the Copernicus DEM (polardem.py)
@@ -997,7 +1044,7 @@ class Dem:
             except (netfetch.FetchError, OSError, ValueError) as e:
                 log.warning("polar DEM unavailable (%s): sea level there", e)
         if not valid.any():
-            return out.reshape(shape)
+            return out
         lat, lon = lat[valid], lon[valid]
         n = 2 ** zoom
         w = n * TILE
@@ -1012,27 +1059,22 @@ class Dem:
         nx, ny = tx1 - tx0 + 1, ty1 - ty0 + 1
         sparse = False
         if SPARSE_MIN_TILES < nx * ny <= MAX_TILES_PER_SAMPLE:
-            # points along a line (a road's profile) in a large box: the whole box's tiles were fetched, decoded and
-            # copied into one mosaic (I-80 over the salt flats: a road tile's grading took minutes)
             tid = (np.floor(fx).astype(np.int64) // TILE - tx0) * ny + (np.floor(fy).astype(np.int64) // TILE - ty0)
             sparse = nx * ny > SPARSE_RATIO * len(np.unique(tid))
         if nx * ny > MAX_TILES_PER_SAMPLE or sparse:
-            # spread-out points (all the roads of a cell with a long highway: every road tile of
-            # a session failed on one 53 x 82 box): sample groups of nearby tiles separately (the same values)
             g = SPARSE_GROUP if sparse else max(1, int(math.isqrt(MAX_TILES_PER_SAMPLE)) - 1)
             gx = (np.floor(fx).astype(np.int64) // TILE) // g
             gy = (np.floor(fy).astype(np.int64) // TILE) // g
             sub = np.zeros(len(lat), np.float64)
             for key in np.unique(np.stack([gx, gy], 1), axis=0):
                 m = (gx == key[0]) & (gy == key[1])
-                sub[m] = self.sample(lat[m], lon[m], zoom, progress)
+                sub[m] = self._sample_global(lat[m], lon[m], zoom, progress)
             out[valid] = sub
-            return out.reshape(shape)
+            return out
         keys = [(zoom, tx % n, ty) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1)]     # (row-major)
         got = self.tiles(keys, progress)
         fx -= tx0 * TILE
         fy -= ty0 * TILE
-        # (sampled from the tiles in place: a mosaic of them copied on every call cost ~2 s per 16 city road tiles)
         fast.require(76, "bilinear_tiles")
         out[valid] = fast._ef.bilinear_tiles([np.asarray(got[k], np.float32) for k in keys], nx, TILE, fx, fy)
-        return out.reshape(shape)
+        return out
