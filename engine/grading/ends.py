@@ -7,7 +7,8 @@ import mapcells
 import roads as roadsmod
 
 from .settings import (
-    CHAIN_JOIN_M, CHAIN_LOOK_M, CHAIN_TURN_DEG, CLIP_MARGIN_M, COARSE_EASE_ON, LONG_PART_M, PROFILE_STEP, UNGRADED, fell_back
+    CHAIN_JOIN_M, CHAIN_LOOK_M, CHAIN_TURN_DEG, CLIP_MARGIN_M, COARSE_EASE_ON, LONG_PART_M, PROFILE_STEP, ROAD_SMOOTH,
+    UNGRADED, fell_back
 )
 from .profiles import (
     BANK_DESIGN, BANK_ON, BANK_RUNOFF_M, BANK_SIGMA_M, BANK_STENCIL_M, ProfileExtension, _point_along, clip_polyline, plan_roads,
@@ -86,6 +87,8 @@ class _Ends:
                 q_class.append(int(round(sg * 1000)))
                 q_road.append(road_id(fid))
                 reach = 3.0 * sg + PROFILE_STEP
+                if ROAD_SMOOTH > 0.0:
+                    reach = max(reach, 75.0)
                 if BANK_ON and spec.kind in roadsmod.BUILT and spec.cls in BANK_DESIGN:
                     # Runoff averages curvature beyond the join, and that
                     # curvature needs its own stencil on either side too.
@@ -128,7 +131,7 @@ class _Ends:
         pending = []
         for j, ((ll, spec), xy) in enumerate(zip(parts, self._enu_lines([ring for ring, _ in parts]))):
             sigma = profile_sigma(spec)
-            reach = 3 * sigma + PROFILE_STEP
+            reach = max(3 * sigma + PROFILE_STEP, 75.0) if ROAD_SMOOTH > 0.0 else 3 * sigma + PROFILE_STEP
             for end, original in enumerate(ext[j]):
                 if original is None:
                     continue

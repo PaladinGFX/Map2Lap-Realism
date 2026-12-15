@@ -86,7 +86,24 @@ def build_linux():
     print("earthfast.abi3.so built.")
 
 
+def build_linux_native():
+    """Native Linux cargo build of libearthfast.so with the home folder remapped, as engine/earthfast.abi3.so."""
+    flags = f"{os.environ.get('RUSTFLAGS', '')} --remap-path-prefix={HOME}=~".strip()
+    env = dict(os.environ, PATH=os.pathsep.join([CARGO_BIN, os.environ.get("PATH", "")]), RUSTFLAGS=flags)
+    print("Building earthfast (Rust, Linux native) ...", flush=True)
+    cargo = os.path.join(CARGO_BIN, "cargo")
+    r = subprocess.run([cargo if os.path.exists(cargo) else "cargo", "build", "--release", "--locked"], cwd=NATIVE,
+                       env=env, capture_output=True, text=True, encoding="utf-8")
+    if r.returncode:
+        raise SystemExit(f"cargo build failed:\n{r.stdout[-3000:]}{r.stderr[-3000:]}")
+    check(os.path.join(NATIVE, "target", "release", "libearthfast.so"), os.path.join(ENGINE, "earthfast.abi3.so"),
+          [getpass.getuser()], probe=True)
+
+
 if __name__ == "__main__":
-    build_windows()
-    if "--linux" in sys.argv:
-        build_linux()
+    if sys.platform == "win32":
+        build_windows()
+        if "--linux" in sys.argv:
+            build_linux()
+    else:
+        build_linux_native()

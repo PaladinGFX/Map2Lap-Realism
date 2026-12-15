@@ -13,6 +13,40 @@
 .toggle[aria-checked=true] { background: var(--accent-soft); border-color: var(--accent); }
 .toggle[aria-checked=true] span { transform: translateX(16px); background: var(--accent); }
 .toggle:disabled { opacity: .45; cursor: default; }
+.section { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.subSection { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line);
+              border-radius: 10px; background: color-mix(in srgb, var(--raised) 65%, var(--panel)); }
+.inactive { opacity: .55; }
+.zoomField { display: flex; flex-direction: column; gap: 6px; }
+.subHead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.subLabel { font-size: var(--sidebar-note); font-weight: 600; color: var(--text); }
+.valNote { font-size: var(--sidebar-note); color: var(--muted); font-variant-numeric: tabular-nums; }
+.modeHint { margin: 0; min-height: 2.8em; line-height: 1.4; font-size: var(--sidebar-note); color: var(--muted); }
+.picker { display: flex; flex-direction: column; gap: 6px; }
+.pickerHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.pickerBtn { height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised);
+             font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.pickerBtn:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+.pickerBtn:disabled { opacity: .45; cursor: default; }
+.manualRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.manualRow .pathInput { height: 30px; padding: 0 8px; font-size: 12.5px; border-radius: 7px; }
+.addBtn { height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised);
+          font-size: 12px; font-weight: 600; cursor: pointer; }
+.addBtn:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+.addBtn:disabled { opacity: .45; cursor: default; }
+.geoChips { height: 54px; overflow-y: auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px;
+            padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
+.emptyChips { font-size: 12px; color: var(--muted); line-height: 1.35; }
+.chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 7px; border: 1px solid var(--line);
+        border-radius: 99px; background: var(--panel); font-size: 12px; line-height: 1.3; }
+.chipName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.chipRemove { border: 0; padding: 0 2px; background: none; color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; }
+.chipRemove:not(:disabled):hover { color: var(--error); }
+.chipRemove:disabled { opacity: .45; cursor: default; }
+.geoNote { margin: 0; min-height: 1.4em; font-size: 12px; color: var(--muted); }
+.geoError { color: var(--error); font-weight: 600; }
+.sliderBlock { display: flex; flex-direction: column; gap: 2px; }
+.featherHint { margin: 0; min-height: 2.8em; line-height: 1.4; font-size: var(--sidebar-note); color: var(--muted); }
 .corridor, .sidewalks, .cars, .stitch, .aiLine, .trees, .quality { margin-top: 14px; }
 .note { margin: 0; color: var(--muted); font-size: var(--sidebar-note); }
 @media (prefers-reduced-motion: reduce) { .toggle span { transition: none; } }

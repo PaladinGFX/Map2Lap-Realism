@@ -64,6 +64,13 @@ class _Approaches:
                 np_ = Plan(p.xy, p.z + add, p.half, p.abut, p.cut, p.road_half)
                 np_.rid, np_.max_wall, np_.bank, np_.portals = p.rid, p.max_wall, p.bank, list(p.portals)
                 np_.portal_keys = list(p.portal_keys)
+                np_.fork_peers = list(p.fork_peers)
+                np_.crown = getattr(p, "crown", None)
+                if getattr(p, "tangents", None) is not None:
+                    import fast
+                    np_.tangents = np.asarray(fast._ef.hermite_tangents(
+                        np.ascontiguousarray(np_.xy[:, :2], np.float64),
+                        np.ascontiguousarray(np_.z, np.float64)), np.float64)
                 np_.free = getattr(p, "free", (False, False))
                 np_.under = getattr(p, "under", (False, False))
                 np_.beyond = getattr(p, "beyond", (None, None))
@@ -235,6 +242,13 @@ class _Approaches:
             np_ = Plan(p.xy, np.asarray(p.z) + offset, p.half, p.abut, p.cut, p.road_half)
             np_.rid, np_.max_wall, np_.bank, np_.portals = p.rid, p.max_wall, p.bank, list(p.portals)
             np_.portal_keys = list(p.portal_keys)
+            np_.fork_peers = list(p.fork_peers)
+            np_.crown = getattr(p, "crown", None)
+            if getattr(p, "tangents", None) is not None:
+                import fast
+                np_.tangents = np.asarray(fast._ef.hermite_tangents(
+                    np.ascontiguousarray(np_.xy[:, :2], np.float64),
+                    np.ascontiguousarray(np_.z, np.float64)), np.float64)
             np_.free = getattr(p, "free", (False, False))
             np_.under = getattr(p, "under", (False, False))
             np_.beyond = getattr(p, "beyond", (None, None))

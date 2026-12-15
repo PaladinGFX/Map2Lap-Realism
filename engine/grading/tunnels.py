@@ -9,7 +9,7 @@ import roads as roadsmod
 
 from .snap import shoulder
 from .profiles import BANK_E_MAX, BANK_RUNOFF_M, Plan, road_id
-from .settings import JUNCTION_MAX_M, JUNCTION_TAPER_M, T_MAX, VERTEX_STEP
+from .settings import ABUT_NEAR_M, JUNCTION_MAX_M, JUNCTION_TAPER_M, ROAD_CROWN_PCT, T_MAX, VERTEX_STEP
 
 
 def fork_arms(feats, parts, plans, locations=None):
@@ -164,6 +164,9 @@ def ease_bank(plan, end, slope):
     weight = .5 * (1. + np.cos(np.pi * np.minimum(s / run, 1.))) if run > 0. else (s == 0.).astype(float)
     eased = bank + change * weight
     plan.bank = eased if end == 0 else eased[::-1].copy()
+    if getattr(plan, "crown", None) is not None and ROAD_CROWN_PCT > 0.0:
+        cap = (min(3.0, max(0.0, float(ROAD_CROWN_PCT))) / 100.0) * np.clip(1.0 - np.abs(plan.bank) / 0.02, 0.0, 1.0)
+        plan.crown = np.minimum(plan.crown, cap)
 
 
 def connect_floor(plan, fid, ends, lows):
@@ -223,6 +226,22 @@ def connect_floor(plan, fid, ends, lows):
             bank = plan.bank[::step]
             terminal = (1.-fraction)*bank[j-1] + fraction*bank[j]
             plan.bank = np.r_[terminal, bank[j:]][::step].copy()
+        if getattr(plan, "crown", None) is not None:
+            cr = np.asarray(plan.crown, np.float64)[::step]
+            terminal_cr = (1. - fraction) * cr[j - 1] + fraction * cr[j]
+            cr_new = np.r_[terminal_cr, cr[j:]][::step].copy()
+            s_arc = np.r_[0.0, np.cumsum(np.hypot(*np.diff(plan.xy[:, :2], axis=0).T))]
+            d_portal = s_arc if end == 0 else s_arc[-1] - s_arc
+            flat = min(2.0 * VERTEX_STEP, 0.6 * ABUT_NEAR_M)
+            span = max(ABUT_NEAR_M - flat, 1.0)
+            cr_new *= np.clip((d_portal - flat) / span, 0.0, 1.0)
+            plan.crown = cr_new
+        if getattr(plan, "tangents", None) is not None:
+            import fast
+            if getattr(fast._ef, "AC_EXPORT_SPLINE_GRADE", 0) >= 1:
+                plan.tangents = np.asarray(fast._ef.hermite_tangents(
+                    np.ascontiguousarray(plan.xy[:, :2], np.float64),
+                    np.ascontiguousarray(plan.z, np.float64)), np.float64)
         if plan.cut is not None:
             plan.cut = plan.cut[::step][j-1:][::step].copy()
         plan.portals[end] = edge

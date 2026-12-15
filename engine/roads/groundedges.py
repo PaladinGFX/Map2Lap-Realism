@@ -103,7 +103,13 @@ def _sections(plan, run, cell):
     offsets = np.linspace(-plan.road_half, plan.road_half, 2*mid+1)
     samples = centre[:, None, :] + normal[:, None, :] * offsets[None, :, None]
     bank = 0. if plan.bank is None else np.interp(stations, arc, plan.bank[ix])[:, None]
-    return samples, mid, bank * offsets[None, :], stations, np.searchsorted(stations, arc)
+    cross = bank * offsets[None, :]
+    crown = getattr(plan, "crown", None)
+    if crown is not None and plan.road_half > 1e-6:
+        cr = np.interp(stations, arc, crown[ix])[:, None]
+        fade = np.clip(1.0 - np.abs(bank) / 0.02, 0.0, 1.0)
+        cross = cross + cr * fade * plan.road_half * 0.5 * (1.0 - (offsets[None, :] / plan.road_half) ** 2)
+    return samples, mid, cross, stations, np.searchsorted(stations, arc)
 
 
 def _strip_faces(rows, segments, stations, anchors, tolerance):

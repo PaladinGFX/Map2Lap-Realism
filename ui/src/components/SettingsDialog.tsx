@@ -10,6 +10,7 @@ import styles from "./SettingsDialog.module.css";
 import {CspSettings} from "./CspSettings";
 import type {useCspStatus} from "../hooks/useCspStatus";
 import type {InstallationTarget} from "./installationNotice";
+import type {SatelliteProvider, Settings, SettingsPatch} from "../types";
 
 const CACHE_CAPS = [5, 10, 20, 50, 100, 0];     // GB (0: no limit)
 
@@ -258,6 +259,83 @@ function Testing({settings: s}: {settings: ReturnType<typeof useSettings>}) {
   );
 }
 
+/** Satellite imagery provider, optional custom XYZ/WMTS URL template, and local-only masked API key. */
+export function SatelliteSettings({settings, revision, onSave}: {
+  settings: Settings | undefined;
+  revision: number;
+  onSave: (values: SettingsPatch) => Promise<string | null>;
+}) {
+  const provider: SatelliteProvider = settings?.satellite_provider ?? "esri";
+  const urlValue = settings?.satellite_url ?? "";
+  const apiKeySet = Boolean(settings?.satellite_api_key_set);
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const commitUrl = async (raw: string) => {
+    const next = raw.trim() || null;
+    if (next === (settings?.satellite_url ?? null)) return;
+    setError(await onSave({satellite_url: next}));
+  };
+
+  const commitApiKey = async () => {
+    const trimmed = apiKeyDraft.trim();
+    if (!trimmed) return;
+    const err = await onSave({satellite_api_key: trimmed});
+    if (!err) setApiKeyDraft("");
+    setError(err);
+  };
+
+  const clearApiKey = async () => {
+    setApiKeyDraft("");
+    setError(await onSave({satellite_api_key: null}));
+  };
+
+  return (
+    <Group title="Satellite Imagery">
+      <div className={styles.satField}>
+        <label htmlFor="satellite-provider" className={styles.satLabel}>Imagery provider</label>
+        <select id="satellite-provider" aria-label="Satellite provider" className={styles.satSelect} value={provider}
+                onChange={e => {
+                  setError(null);
+                  void onSave({satellite_provider: e.target.value as SatelliteProvider}).then(setError);
+                }}>
+          <option value="esri">ESRI World Imagery (Default)</option>
+          <option value="custom">Custom XYZ / WMTS / Mapbox</option>
+        </select>
+      </div>
+      <div className={styles.satField}>
+        <label htmlFor="satellite-url" className={styles.satLabel}>Custom tile URL template</label>
+        <input id="satellite-url" key={revision} type="text" spellCheck={false} className={styles.satInput}
+               aria-label="Custom tile URL template"
+               placeholder="https://.../{z}/{x}/{y}.png?access_token={apikey}"
+               defaultValue={urlValue} disabled={provider !== "custom"}
+               onBlur={e => { void commitUrl(e.target.value); }}
+               onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+      </div>
+      <div className={styles.satField}>
+        <label htmlFor="satellite-api-key" className={styles.satLabel}>API key / token</label>
+        <div className={styles.satRow}>
+          <input id="satellite-api-key" type="password" autoComplete="off" className={styles.satInput}
+                 aria-label="Satellite API key"
+                 placeholder={apiKeySet ? "Saved locally — enter new key to replace" : "Optional API key / token"}
+                 value={apiKeyDraft} disabled={provider !== "custom"}
+                 onChange={e => setApiKeyDraft(e.target.value)}
+                 onBlur={() => { void commitApiKey(); }}
+                 onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+          <button type="button" className={styles.satBtn} disabled={!apiKeySet && !apiKeyDraft}
+                  onClick={() => { void clearApiKey(); }}>Clear</button>
+        </div>
+      </div>
+      <p data-testid="satellite-settings-note"
+         className={`small ${styles.satNote} ${error ? styles.fault : apiKeySet ? styles.good : "muted"}`}>
+        {error ? `✗ ${error}` : apiKeySet
+          ? "✓ API key saved locally in settings.json — never included in track codes."
+          : "Credentials remain local in settings.json and are never included in track codes."}
+      </p>
+    </Group>
+  );
+}
+
 const TABS = [["general", "General"], ["map2lap", "Map2Lap"], ["editor", "Editor"]] as const;
 
 /** Settings: the gear's popup over the page, always the same height (switching its tabs doesn't jump); closed by its ×, a
@@ -304,6 +382,7 @@ export function SettingsDialog({settings, release, patch, focusTarget, busy, con
           <Installation settings={settings} release={release} patch={patch} />
           <BuildSpeed settings={settings} />
           <Storage settings={settings} busy={busy} />
+          <SatelliteSettings settings={settings.settings ?? undefined} revision={settings.revision} onSave={settings.save} />
           <Testing settings={settings} />
         </div>
         <div className={styles.tab} role="tabpanel" id="settings-panel-map2lap" aria-labelledby="set-map2lap" hidden={tab !== "map2lap"}>

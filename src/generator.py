@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import traceback
@@ -552,6 +553,7 @@ def _build(points, width, name, title, log, clean, area, progress, cache_gb, upt
     t_start = time.perf_counter()
     options = buildoptions.from_environment()
     log(f"Ground textures: {options['ground_quality'].upper()} ({make_obj.ground.TEX_PX} px terrain tiles)")
+    log_realism_options(options, log)
     log(f"Terrain grid: {make_obj.CELL:g} m")
     log(f"Infer missing sidewalks: {'on' if options['infer_sidewalks'] else 'off'}")
     log(f"Parked cars: {'on' if options['parked_cars'] else 'off'}")
@@ -903,6 +905,39 @@ def _finish(name, title, work, anc, xy, pts, parts, figures, t_start, log, progr
             **({"kind": "circuit"} if circuit else {}), **({"ai_line": ai_line} if ai_line is not None else {})}
 
 
+def cli_options(a):
+    """Build validated buildoptions dict from parsed CLI realism flags, inheriting active env defaults. Pure."""
+    base = buildoptions.from_environment()
+    if getattr(a, "ground_mode", None) is not None:
+        base["ground_mode"] = a.ground_mode
+    if getattr(a, "satellite_zoom", None) is not None:
+        base["satellite_zoom"] = a.satellite_zoom
+    if getattr(a, "dem", None) is not None:
+        base["local_dem_paths"] = list(a.dem)
+    if getattr(a, "dem_feather", None) is not None:
+        base["local_dem_feather_m"] = a.dem_feather
+    if getattr(a, "ortho", None) is not None:
+        base["local_ortho_paths"] = list(a.ortho)
+    if getattr(a, "road_smoothing", None) is not None:
+        base["road_smoothing"] = a.road_smoothing
+    if getattr(a, "road_crown", None) is not None:
+        base["road_crown_pct"] = a.road_crown
+    return buildoptions.checked(base)
+
+
+def log_realism_options(options, log):
+    """Log realism build options using basenames only (never full paths or custom satellite URLs/keys)."""
+    log(f"Ground mode: {options['ground_mode']} (satellite zoom: {options['satellite_zoom']})")
+    if options["local_dem_paths"]:
+        names = ", ".join(os.path.basename(p) for p in options["local_dem_paths"])
+        log(f"Local DEM: {len(options['local_dem_paths'])} file(s) [{names}], feather {options['local_dem_feather_m']:g} m")
+    if options["local_ortho_paths"]:
+        names = ", ".join(os.path.basename(p) for p in options["local_ortho_paths"])
+        log(f"Local orthophoto: {len(options['local_ortho_paths'])} file(s) [{names}]")
+    if options["road_smoothing"] > 0 or options["road_crown_pct"] > 0:
+        log(f"Road grading: smoothing {options['road_smoothing'] * 100:.0f}%, crown {options['road_crown_pct']:.1f}%")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True)
@@ -917,10 +952,26 @@ def main():
     ap.add_argument("--result", action="store_true", help="a line RESULT <json> at the end (for server.py)")
     ap.add_argument("--cores", type=float, default=100.0, help="%% of the logical cores (at most all but one)")
     ap.add_argument("--cache-gb", type=float, help="size limit of the map data cache (default: settings.json)")
+    ap.add_argument("--ground-mode", choices=("procedural", "satellite", "hybrid"),
+                    help="ground texture mode (procedural, satellite, or hybrid)")
+    ap.add_argument("--satellite-zoom", help="satellite tile zoom (auto, 17, 18, or 19)")
+    ap.add_argument("--dem", action="append", help="local GeoTIFF DEM raster path (repeatable)")
+    ap.add_argument("--dem-feather", type=float, help="local DEM edge feathering distance in metres (0-500)")
+    ap.add_argument("--ortho", action="append", help="local GeoTIFF orthophoto path (repeatable)")
+    ap.add_argument("--road-smoothing", type=float, help="longitudinal road smoothing strength (0.0-1.0)")
+    ap.add_argument("--road-crown", type=float, help="parabolic road crown slope in percent (0.0-3.0)")
     ap.add_argument("points", nargs="*", help="lat,lon ... (at least two; none with --area)")
     a = ap.parse_args()
     if a.circuit_source and not a.circuit:
         ap.error("--circuit-source requires --circuit")
+    opts = cli_options(a)
+    os.environ.update(buildoptions.environment(opts))
+    if "grading" in sys.modules:
+        import grading as gradingmod
+        if hasattr(gradingmod, "ROAD_SMOOTH"):
+            gradingmod.ROAD_SMOOTH = opts["road_smoothing"]
+        if hasattr(gradingmod, "ROAD_CROWN_PCT"):
+            gradingmod.ROAD_CROWN_PCT = opts["road_crown_pct"]
     system.trust_windows_certificates()
     pts = [tuple(map(float, p.split(","))) for p in a.points]
     parallel.SHARE = a.cores / 100.0

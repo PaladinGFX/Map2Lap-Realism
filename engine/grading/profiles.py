@@ -9,10 +9,12 @@ import numpy as np
 import roads as roadsmod
 
 from .settings import (
-    ABUT_FAR_M, ABUT_FILL_ON, ABUT_MAX_M, BESIDE_LEVEL_FROM_M, BETWEEN_MIN_M, BETWEEN_ON, BETWEEN_STEP_M, ABUT_MIN_FINE_M, ABUT_MIN_M, ABUT_NEAR_M, ABUT_SHORT_SAMPLES, ABUT_STEEP,
-    ABUT_STEEP_FINE, CLASS_SIGMA_M, COARSE_SIDE_M, JOINT_LOCAL_M, JOINT_MIN_G, JOINT_V_KMH, DIRT_MEDIAN_M, DIRT_SIGMA_M, MAJOR_CLASSES, MEDIAN_M, PROFILE_STEP,
-    SHARP_GRADE, SHARP_LONE_MIN_M, SHARP_MIN_M, SHARP_ON, SHARP_REACH_M, SHARP_RUN_N, SHARP_STEP_M, SIGMA_M,
-    SIGMA_MAJOR_M, T_MAX, T_MIN, VERTEX_STEP
+    ABUT_FAR_M, ABUT_FILL_ON, ABUT_MAX_M, ABUT_MIN_FINE_M, ABUT_MIN_M, ABUT_NEAR_M, ABUT_SHORT_SAMPLES, ABUT_STEEP,
+    ABUT_STEEP_FINE, BESIDE_LEVEL_FROM_M, BETWEEN_MIN_M, BETWEEN_ON, BETWEEN_STEP_M, CLASS_SIGMA_M, COARSE_SIDE_M,
+    DIRT_MEDIAN_M, DIRT_SIGMA_M, JOINT_LOCAL_M, JOINT_MIN_G, JOINT_V_KMH, MAJOR_CLASSES, MEDIAN_M, PROFILE_STEP,
+    ROAD_CROWN_PCT, ROAD_SMOOTH, SHARP_GRADE, SHARP_LONE_MIN_M, SHARP_MIN_M, SHARP_ON, SHARP_REACH_M, SHARP_RUN_N,
+    SHARP_STEP_M, SIGMA_M, SIGMA_MAJOR_M, SKIRT_T_MAX_SMOOTH, SMOOTH_BANK_CLASSES, SMOOTH_VCURV_BASE, T_MAX, T_MIN,
+    UNGRADED, VERTEX_STEP
 )
 from .snap import shoulder
 
@@ -132,7 +134,7 @@ class ProfileExtension:
         return result, on_floor
 
 
-def _connected_heights(base, xy, before, after, spec, obs, lows, sources, reach):
+def _connected_heights(base, xy, before, after, spec, obs, lows, sources, reach, return_floor=False):
     """Sample a connected profile; interpolate bracketed gaps within the portal smoothing window. Pure given obs."""
     start = len(before)
     own = slice(start, start + len(xy))
@@ -157,7 +159,14 @@ def _connected_heights(base, xy, before, after, spec, obs, lows, sources, reach)
         for a, b in zip(known[:-1], known[1:]):
             if b > a+1 and arc[b]-arc[a] <= reach and np.any((terminals >= arc[a]-reach) & (terminals <= arc[b]+reach)):
                 z[a+1:b] = np.interp(arc[a+1:b], arc[[a,b]], z[[a,b]])
-    return np.where(np.isfinite(z), z, base)
+    out = np.where(np.isfinite(z), z, base)
+    return (out, floor) if return_floor else out
+
+
+def _t_max_eff():
+    """Effective roadside transition max width (m) given ROAD_SMOOTH. Pure."""
+    s = max(0.0, min(1.0, float(ROAD_SMOOTH)))
+    return T_MAX + s * (SKIRT_T_MAX_SMOOTH - T_MAX)
 
 
 class Plan:
@@ -165,7 +174,7 @@ class Plan:
     it lead onto a bridge at its (first, last) vertex (grade_points)."""
     # (free)
     __slots__ = ("xy", "z", "half", "bbox", "abut", "cut", "road_half", "rid", "max_wall", "bank", "free", "tunnel",
-                 "under", "beyond", "beside", "portals", "portal_keys", "fork_peers")
+                 "under", "beyond", "beside", "portals", "portal_keys", "fork_peers", "tangents", "crown")
 
     def __init__(self, xy, z, half, abut=(False, False), cut=None, road_half=None):
         self.xy, self.z, self.half, self.abut = xy, z, float(half), (bool(abut[0]), bool(abut[1]))
@@ -176,6 +185,8 @@ class Plan:
         self.rid = -1           # the road (map feature) it is part of: _plan_cell (each cell plans its own stretch of it)
         self.max_wall = WALL_MAX_H_M    # its cuttings' walls at most this tall (wall_max_h)
         self.bank = None                # (n,) its cross slope (m per m toward its left: a banked curve, bank) or None
+        self.tangents = None            # (n,) longitudinal Hermite slopes dz/ds when ROAD_SMOOTH > 0, else None
+        self.crown = None               # (n,) parabolic crown slope (m/m) at each vertex, or None
         self.free = (False, False)      # does its (first, last) end give way (Grader._free_ends)
         self.tunnel = False             # a tunnel's own plan (TUNNEL_TAG: an open section, a mouth), another level
         self.under = (False, False)     # does its (first, last) end go on under its deck (_under_deck)
@@ -189,7 +200,7 @@ class Plan:
         self.portals = [None, None]  # oriented floor edges in XY, positive cross product into the bore
         self.portal_keys = [None, None]  # section and end of the connected tunnel carriageway
         self.fork_peers = [None, None]   # per portal: (outside junction XY, road ids, optional opposite node XY) sharing its approach
-        pad = half + T_MAX
+        pad = half + _t_max_eff()
         self.bbox = (xy[:, 0].min() - pad, xy[:, 1].min() - pad, xy[:, 0].max() + pad, xy[:, 1].max() + pad)
 
 
@@ -312,6 +323,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
                 # Extra bank geometry must not change longitudinal DEM sampling
                 # or the bridge solver's established approach/underpass profiles.
                 reach = 3.0 * profile_sigma(spec) + PROFILE_STEP
+                if ROAD_SMOOTH > 0.0:
+                    reach = max(reach, 75.0)
                 arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(out, axis=0), axis=1))]
                 whole.append(bool(arc[-1] <= reach + 1e-8))
                 if arc[-1] > reach + 1e-8:
@@ -384,8 +397,10 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
                 if n and whole[int(at_end)] and onto[j][int(at_end)]:
                     zx = fill_abutment(zx, at_end, fine=fine)
         lows = portal_lows.get(ids[j], ()) if isinstance(portal_lows, dict) else portal_lows
+        floor_mask = np.zeros(len(zx), bool)
         if isinstance(portal_lows, dict) and (lows or any(source is not None for source in sources)):
-            zx = _connected_heights(zx, xy, before, after, spec, obs, lows, sources, 3 * profile_sigma(spec) + step)
+            reach_c = max(3.0 * profile_sigma(spec) + step, 75.0) if ROAD_SMOOTH > 0.0 else 3.0 * profile_sigma(spec) + step
+            zx, floor_mask = _connected_heights(zx, xy, before, after, spec, obs, lows, sources, reach_c, return_floor=True)
         else:
             if obs is not None:
                 measured = obs(xy, spec)
@@ -396,7 +411,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             if lows:
                 extended = np.concatenate((before, xy, after)) if nb or na else xy
                 floor = roadsmod.approach_heights(extended, lows)
-                zx = np.where(np.isfinite(floor), floor, zx)
+                floor_mask = np.isfinite(floor)
+                zx = np.where(floor_mask, floor, zx)
         # A branch through the mountain is a poor smoothing extension at a solved portal.
         # End the longitudinal smoothing window on the measured floor, keeping bank context.
         nodes = [tuple(lonlat[at][:2]) for at in (0, -1)]
@@ -404,11 +420,13 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
         if any(z is not None for z in node_heights):
             zx = zx.copy()
             if node_heights[0] is not None:
-                zx, nb, before, sources[0] = zx[nb:], 0, before[:0], None
+                zx, floor_mask, nb, before, sources[0] = zx[nb:], floor_mask[nb:], 0, before[:0], None
                 zx[0] = node_heights[0]
+                floor_mask[0] = True
             if node_heights[1] is not None:
-                zx, na, after, sources[1] = zx[:len(zx) - na], 0, after[:0], None
+                zx, floor_mask, na, after, sources[1] = zx[:len(zx) - na], floor_mask[:len(floor_mask) - na], 0, after[:0], None
                 zx[-1] = node_heights[1]
+                floor_mask[-1] = True
         pin = pins[j] if pins is not None else (None, None)
         if pin[0] is not None and not nb and not ab[0] and node_heights[0] is None:     # (the end sample held: the smoothing keeps an end's height)
             zx = zx.copy()
@@ -423,8 +441,10 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
                 extra = entry[0].beyond(entry[1], step, 3 * profile_sigma(spec) + step)
                 if side == 0:
                     zx, nb = np.r_[extra[::-1], zx], len(extra)
+                    floor_mask = np.r_[np.zeros(len(extra), bool), floor_mask]
                 else:
                     zx, na = np.r_[zx, extra], len(extra)
+                    floor_mask = np.r_[floor_mask, np.zeros(len(extra), bool)]
         # Curvature and its runoff need the joined-road context too. Computing
         # banking on xy alone puts a partial curvature window at every map
         # segment end, even where the longitudinal profile is continuous.
@@ -435,15 +455,19 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
         bank_xy = np.concatenate([bank_before, xy, bank_after])
         out.append(None)        # (planned below, with the elevation's cross slopes in one call)
         ud = (bool(under[j][0]), bool(under[j][1])) if under is not None else (False, False)
-        pend.append((len(out) - 1, xy, zx, spec, ab, (nb, na), step, bank_xy, (len(bank_before), len(bank_after)), ud))
+        a_start = bool((ab[0] and nb == 0) or (node_heights[0] is not None) or (pin[0] is not None and nb == 0))
+        a_end = bool((ab[1] and na == 0) or (node_heights[1] is not None) or (pin[1] is not None and na == 0))
+        amask = floor_mask if floor_mask.any() else None
+        pend.append((len(out) - 1, xy, zx, spec, ab, (nb, na), step, bank_xy, (len(bank_before), len(bank_after)), ud,
+                     (a_start, a_end), amask))
     lidar = _lidar_banks(frame, elev, [(p[7], p[3]) for p in pend]) if fine else [None] * len(pend)
 
     def ground(xy):                 # (the elevation under a deck, _under_deck)
         la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
         return np.asarray(elev(la, lo), np.float64)
-    for (i, xy, zx, spec, ab, ext_, step_, bank_xy, bext, ud), lb in zip(pend, lidar):
+    for (i, xy, zx, spec, ab, ext_, step_, bank_xy, bext, ud, anc, amask), lb in zip(pend, lidar):
         out[i] = _plan(xy, zx, spec, ab, ext_, step_, bank_xy=bank_xy, bank_ext=bext, lidar_bank=lb, fine=fine,
-                       under_deck=ud, ground=ground)
+                       under_deck=ud, ground=ground, anchors=anc, anchor_mask=amask)
     if SHARP_ON and cuts:           # (cuts False: the profile alone, Grader._stronger_z)
         built = [p if p is not None and sp.kind in roadsmod.BUILT else None for p, (_ll, sp) in zip(out, parts)]
         _add_cuts(frame, built, elev)
@@ -705,15 +729,52 @@ def profile_sigma(spec):
     return max(SIGMA_M, CLASS_SIGMA_M.get(spec.cls, SIGMA_M)) if not getattr(spec, "link", False) else SIGMA_M
 
 
+def _compute_crown(xk, bank_arr, abut, grow, crown_pct, ungraded):
+    """Per-vertex parabolic crown (m/m) faded C1-smoothly to 0 on banked curves and over ABUT_NEAR_M at abutments. Pure."""
+    n = len(xk)
+    if ungraded or crown_pct <= 0.0 or n == 0:
+        return np.zeros(n, np.float64)
+    c = np.full(n, crown_pct / 100.0, np.float64)
+    if bank_arr is not None:
+        u = np.clip(np.abs(bank_arr) / 0.02, 0.0, 1.0)
+        c *= 1.0 - u * u * (3.0 - 2.0 * u)
+    if any(abut):
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(np.asarray(xk, np.float64)[:, :2], axis=0).T))]
+        flat = min(2.0 * VERTEX_STEP, 0.6 * ABUT_NEAR_M)
+        span = max(ABUT_NEAR_M - flat, 1.0)
+        if abut[0]:
+            d0 = np.maximum(0.0, s - s[grow[0]])
+            u0 = np.clip((d0 - flat) / span, 0.0, 1.0)
+            c *= u0 * u0 * (3.0 - 2.0 * u0)
+        if abut[1]:
+            d1 = np.maximum(0.0, s[n - 1 - grow[1]] - s)
+            u1 = np.clip((d1 - flat) / span, 0.0, 1.0)
+            c *= u1 * u1 * (3.0 - 2.0 * u1)
+    return c
+
+
 def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_xy=None, bank_ext=None,
-          lidar_bank=None, fine=False, under_deck=(False, False), ground=None):
+          lidar_bank=None, fine=False, under_deck=(False, False), ground=None,
+          anchors=(False, False), anchor_mask=None):
     """ext: (before, after), samples of z past the part's ends (plan_roads): smoothed with it, then dropped. step: m
     between the samples. bank_xy: the matching extended geometry, trimmed after the curvature/runoff pass. ground (xy
-    (m, 2) -> m): the elevation, for how far an end onto a bridge goes on under its deck (_under_deck)."""
+    (m, 2) -> m): the elevation, for how far an end onto a bridge goes on under its deck (_under_deck). anchors: (start,
+    end) end-pin flags for spline smoothing; anchor_mask: optional per-sample pin mask for z."""
     built = spec.kind in roadsmod.BUILT
-    zs = smooth_profile(median_profile(z, step, MEDIAN_M if built else DIRT_MEDIAN_M), step,
-                        profile_sigma(spec))[ext[0]:len(z) - ext[1]]
-    # thin to VERTEX_STEP (the profile stays smooth between: linear in the grading pass)
+    med = median_profile(z, step, MEDIAN_M if built else DIRT_MEDIAN_M)
+    smooth_val = max(0.0, min(1.0, float(ROAD_SMOOTH)))
+    if smooth_val > 0.0:
+        import fast
+        fast.require(138, "smooth_profile_spline")
+        a0 = bool(anchors[0] or (abut[0] and ext[0] == 0))
+        a1 = bool(anchors[1] or (abut[1] and ext[1] == 0))
+        mask = None if anchor_mask is None else np.ascontiguousarray(anchor_mask, bool)
+        zs = np.asarray(fast._ef.smooth_profile_spline(
+            np.ascontiguousarray(med, np.float64), float(step), smooth_val, float(SMOOTH_VCURV_BASE), 0.0,
+            a0, a1, mask), np.float64)[ext[0]:len(z) - ext[1]]
+    else:
+        zs = smooth_profile(med, step, profile_sigma(spec))[ext[0]:len(z) - ext[1]]
+    # thin to VERTEX_STEP (the profile stays smooth between: linear or Hermite in the grading pass)
     every = max(1, int(round(VERTEX_STEP / PROFILE_STEP)))
     keep = np.r_[np.arange(0, len(xy) - 1, every), len(xy) - 1]
     # Use the same surveyed, tagged or inferred carriageway as the road surface.
@@ -735,6 +796,14 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
         if bank_xy is not None:
             b = b[bext[0]:len(bank_xy) - bext[1]]
         plan.bank = np.r_[np.full(grow[0], b[keep][0]), b[keep], np.full(grow[1], b[keep][-1])]   # (its ends' too)
+    if smooth_val > 0.0:
+        import fast
+        fast.require(138, "hermite_tangents")
+        plan.tangents = np.asarray(fast._ef.hermite_tangents(
+            np.ascontiguousarray(xk, np.float64), np.ascontiguousarray(zk, np.float64)), np.float64)
+    crown_pct = max(0.0, min(3.0, float(ROAD_CROWN_PCT)))
+    if crown_pct > 0.0:
+        plan.crown = _compute_crown(xk, plan.bank, abut, grow, crown_pct, getattr(spec, "cls", None) in UNGRADED)
     return plan
 
 
@@ -1015,10 +1084,12 @@ def joint_fill(z, at_end, step, jf, side):
     return q[::-1] if at_end else q
 
 def mapped_plan(p, fn):
-    """Plan p with its vertices through fn (xy (n, 2) -> (n, 2): geotiles.world_xy_map); heights, widths, cuttings and
-    banking as they are (geodetic, or along / across the road)."""
+    """Plan p with its vertices through fn (xy (n, 2) -> (n, 2): geotiles.world_xy_map); heights, widths, cuttings,
+    banking, tangents and crown as they are (geodetic, or along / across the road)."""
     q = Plan(fn(p.xy), p.z, p.half, p.abut, p.cut, p.road_half)
     q.rid, q.max_wall, q.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+    q.tangents = getattr(p, "tangents", None)
+    q.crown = getattr(p, "crown", None)
     q.free = p.free
     q.tunnel = getattr(p, "tunnel", False)
     q.portal_keys = list(p.portal_keys)
@@ -1029,6 +1100,20 @@ def mapped_plan(p, fn):
     q.under = getattr(p, "under", (False, False))
     q.beyond = getattr(p, "beyond", (None, None))
     return q
+
+
+def _trim_hermite(xy, z, g, seg, t):
+    """Evaluate cubic Hermite height and slope (z, dz/ds) at parameter t along segment seg of (xy, z, g). Pure."""
+    length = float(np.hypot(*(xy[seg + 1] - xy[seg])))
+    z0, z1 = float(z[seg]), float(z[seg + 1])
+    if length <= 1e-9:
+        return z0 + (z1 - z0) * t, float(g[seg])
+    g0, g1 = float(g[seg]), float(g[seg + 1])
+    t2 = t * t
+    t3 = t2 * t
+    zv = (2.0 * t3 - 3.0 * t2 + 1.0) * z0 + (t3 - 2.0 * t2 + t) * length * g0 + (-2.0 * t3 + 3.0 * t2) * z1 + (t3 - t2) * length * g1
+    gv = (6.0 * t2 - 6.0 * t) * (z0 - z1) / length + (3.0 * t2 - 4.0 * t + 1.0) * g0 + (3.0 * t2 - 2.0 * t) * g1
+    return zv, gv
 
 
 def trim_plan(p, box):
@@ -1048,6 +1133,8 @@ def trim_plan(p, box):
     if ok.all() and (t[:, 0] == 0.0).all() and (t[:, 1] == 1.0).all():
         return [p]
     out, i, n = [], 0, len(ok)
+    pt = getattr(p, "tangents", None)
+    pc = getattr(p, "crown", None)
     while i < n:
         if not ok[i]:
             i += 1
@@ -1058,19 +1145,29 @@ def trim_plan(p, box):
         t0, t1 = t[i, 0], t[j, 1]
         a = xy[i] + (xy[i + 1] - xy[i]) * t0
         b = xy[j] + (xy[j + 1] - xy[j]) * t1
-        za = p.z[i] + (p.z[i + 1] - p.z[i]) * t0
-        zb = p.z[j] + (p.z[j + 1] - p.z[j]) * t1
+        if pt is not None:
+            za, ga = _trim_hermite(xy, p.z, pt, i, t0)
+            zb, gb = _trim_hermite(xy, p.z, pt, j, t1)
+            pz = np.r_[za, p.z[i + 1:j + 1], zb]
+            qt = np.r_[ga, pt[i + 1:j + 1], gb]
+        else:
+            za = p.z[i] + (p.z[i + 1] - p.z[i]) * t0
+            zb = p.z[j] + (p.z[j + 1] - p.z[j]) * t1
+            pz = np.r_[za, p.z[i + 1:j + 1], zb]
+            qt = None
         pxy = np.vstack([a, xy[i + 1:j + 1], b])
-        pz = np.r_[za, p.z[i + 1:j + 1], zb]
         pb = getattr(p, "bank", None)
         if pb is not None:
             pb = np.r_[pb[i] + (pb[i + 1] - pb[i]) * t0, pb[i + 1:j + 1], pb[j] + (pb[j + 1] - pb[j]) * t1]
+        qc = None if pc is None else np.r_[pc[i] + (pc[i + 1] - pc[i]) * t0, pc[i + 1:j + 1], pc[j] + (pc[j + 1] - pc[j]) * t1]
         if np.hypot(*(pxy[-1] - pxy[0])) > 1e-6 or len(pxy) > 2:
             q = Plan(pxy, pz, p.half, (p.abut[0] and i == 0 and t0 == 0.0, p.abut[1] and j == n - 1 and t1 == 1.0),
                      None if p.cut is None else np.asarray(p.cut)[i:j + 1].copy(), p.road_half)
             q.rid = getattr(p, "rid", -1)
             q.max_wall = getattr(p, "max_wall", WALL_MAX_H_M)
             q.bank = pb
+            q.tangents = qt
+            q.crown = qc
             q.portals = list(p.portals)
             q.fork_peers = list(p.fork_peers)
             q.tunnel = getattr(p, "tunnel", False)
@@ -1117,8 +1214,9 @@ def _lidar_banks(frame, elev, items):
     BANK_DESIGN does not bank. One elev call."""
     pts, out, idx = [], [None] * len(items), []
     f = np.array([-1.0, -0.5, 0.0, 0.5, 1.0])
+    classes = SMOOTH_BANK_CLASSES if ROAD_SMOOTH > 0.0 else BANK_DESIGN
     for j, (xy, spec) in enumerate(items):
-        if spec.kind not in roadsmod.BUILT or spec.cls not in BANK_DESIGN or len(xy) < 3:
+        if spec.kind not in roadsmod.BUILT or spec.cls not in classes or len(xy) < 3:
             continue
         xy = np.asarray(xy, np.float64)[:, :2]
         t = np.gradient(xy, axis=0)
@@ -1139,7 +1237,21 @@ def _lidar_banks(frame, elev, items):
         w = f[:, None] * o
         slope = ((w * (Z - Z.mean(0))).sum(0)) / (w * w).sum(0)
         rms = np.sqrt(((Z - Z.mean(0) - slope * w) ** 2).mean(0))
-        out[j] = np.where((rms <= BANK_LIDAR_RMS_M) & (np.abs(slope) <= BANK_E_MAX), slope, np.nan)
+        ok = (rms <= BANK_LIDAR_RMS_M) & (np.abs(slope) <= BANK_E_MAX)
+        # Reject stations straddling abrupt longitudinal DEM steps/cliffs: a vertical terrain step crossing
+        # diagonally across the road reads as fake cross-slope. Real road vertical curves have |d2z| << 0.25 m.
+        if ROAD_SMOOTH > 0.0 and n >= 3:
+            zc = Z[2]
+            step_jump = np.zeros(n, bool)
+            step_jump[1:-1] = np.abs(zc[2:] - 2.0 * zc[1:-1] + zc[:-2]) > 0.25
+            step_jump[0] = abs(zc[1] - zc[0]) > 0.5
+            step_jump[-1] = abs(zc[-1] - zc[-2]) > 0.5
+            # Also suppress immediate neighbors whose lateral samples can straddle the same step edge.
+            step_pad = step_jump.copy()
+            step_pad[:-1] |= step_jump[1:]
+            step_pad[1:] |= step_jump[:-1]
+            ok &= ~step_pad
+        out[j] = np.where(ok, slope, np.nan)
     return out
 
 

@@ -62,6 +62,8 @@ ac_open = threading.Event()
 lane_publish = threading.Event()
 guide_reply = threading.Event()
 TRACK_LOCK = threading.RLock()
+sat_settings = {"satellite_provider": "esri", "satellite_url": None, "satellite_api_key": None}
+geotiff_browse = {"paths": [], "error": None}
 
 
 def dds(*rows):
@@ -203,7 +205,7 @@ def make_track(*args, **kwargs):
         return _make_track(*args, **kwargs)
 
 
-def _make_track(name, title, files=True, built=None, track_version=None, north=42.902, with_trees=True, car=None, house=False, pole=False, hill=False, verge=False, grass=False, ground_material=None, ground_split=False, ground_materials=0, ground_brightness=None, tree_height=30.0, ground_specular=None, walls=False, tree_model='spruce', terrain_cell_m=2, parked_cars=True, tree_spacing_m=0, tree_positions=None, corridor_width=100, structure=None, roof_material=None, ground_quality="sd", circuit=None, ai_moves=False, margin_profile=False, margin_redraw=False, hairpin=False, timing_nodes=(), auto_stitch=False, generate_ai_line=True, infer_sidewalks=True):
+def _make_track(name, title, files=True, built=None, track_version=None, north=42.902, with_trees=True, car=None, house=False, pole=False, hill=False, verge=False, grass=False, ground_material=None, ground_split=False, ground_materials=0, ground_brightness=None, tree_height=30.0, ground_specular=None, walls=False, tree_model='spruce', terrain_cell_m=2, parked_cars=True, tree_spacing_m=0, tree_positions=None, corridor_width=100, structure=None, roof_material=None, ground_quality="sd", circuit=None, ai_moves=False, margin_profile=False, margin_redraw=False, hairpin=False, timing_nodes=(), auto_stitch=False, generate_ai_line=True, infer_sidewalks=True, ground_mode="procedural", satellite_zoom="auto", local_dem_paths=(), local_dem_feather_m=80, local_ortho_paths=(), road_smoothing=0.0, road_crown_pct=0.0):
     """A track of two ground tiles, a road along x = 128, trees on it and distant terrain behind, as a build leaves it.
     ground_specular: (ksSpecular, ksSpecularEXP) of its ground tiles, which then shine (else they have none).
     north: where its route ends (two tracks with the same route count as copies of one track: mytracks.listing). car: a parked
@@ -433,7 +435,11 @@ def _make_track(name, title, files=True, built=None, track_version=None, north=4
                          "width": corridor_width, "area": None, "length_m": 250.0, "area_m": None, "tiles": 2,
                          "built": built or time.time(), "line": [[42.9, 9.36], [north, 9.36]], "terrain_cell_m": terrain_cell_m,
                          "parked_cars": parked_cars, "tree_spacing_m": tree_spacing_m, "ground_quality": ground_quality,
-                         "infer_sidewalks": infer_sidewalks, "auto_stitch": auto_stitch, "generate_ai_line": generate_ai_line, **(circuit or {})})
+                         "infer_sidewalks": infer_sidewalks, "auto_stitch": auto_stitch, "generate_ai_line": generate_ai_line,
+                         "ground_mode": ground_mode, "satellite_zoom": satellite_zoom,
+                         "local_dem_paths": list(local_dem_paths), "local_dem_feather_m": float(local_dem_feather_m),
+                         "local_ortho_paths": list(local_ortho_paths), "road_smoothing": float(road_smoothing),
+                         "road_crown_pct": float(road_crown_pct), **(circuit or {})})
     if margin_redraw:
         def anchor(m):
             return dict(metre=m, level=0, origin=list(ANCHOR), context=[[128, -m-d] for d in (-5, 0, 5)])
@@ -557,6 +563,8 @@ def fill():
     if os.path.exists(settings.FILE):
         os.remove(settings.FILE)
     settings.save({"ac_path": AC, "clean": False, "debug_app": False})
+    sat_settings.update(satellite_provider="esri", satellite_url=None, satellite_api_key=None)
+    geotiff_browse.update(paths=[], error=None)
 
 
 def feedback_entry(ticket, **entry):
@@ -856,7 +864,9 @@ def stand_ins():
 
 
 def start_build(name, title, points, width, area, terrain_cell_m=2, parked_cars=True, tree_spacing_m=0, ground_quality="sd",
-                *, kind="route", circuit_source=None, ai_source=None, auto_stitch=False, generate_ai_line=True, infer_sidewalks=True):
+                *, kind="route", circuit_source=None, ai_source=None, auto_stitch=False, generate_ai_line=True, infer_sidewalks=True,
+                ground_mode="procedural", satellite_zoom="auto", local_dem_paths=(), local_dem_feather_m=80,
+                local_ortho_paths=(), road_smoothing=0.0, road_crown_pct=0.0):
     """As server.start_build, but the build is a few steps of waiting: its progress, its log, the track at the end."""
     if not settings.is_ac(settings.ac_path()):
         return 400, {"error": "Assetto Corsa folder not found: set it in Settings"}
@@ -867,25 +877,37 @@ def start_build(name, title, points, width, area, terrain_cell_m=2, parked_cars=
     saved = server.saved_in_editor(name)
     if saved:
         return saved
+    dem_paths = list(local_dem_paths or ())
+    ortho_paths = list(local_ortho_paths or ())
     calls.append(["build", name, title])
     calls.append(["terrain", name, terrain_cell_m])
     calls.append(["scenery", name, parked_cars, tree_spacing_m])
     calls.append(["corridor", name, width])
     calls.append(["auto_stitch", name, auto_stitch])
+    calls.append(["realism", name, ground_mode, satellite_zoom, dem_paths, float(local_dem_feather_m), ortho_paths,
+                  float(road_smoothing), float(road_crown_pct)])
     stopped.clear()
     server.running["proc"] = SimpleNamespace(pid=0)
     server.job.update(server.new_job(title, area, width, dict(terrain_cell_m=terrain_cell_m, parked_cars=parked_cars,
-        tree_spacing_m=tree_spacing_m, ground_quality=ground_quality, auto_stitch=auto_stitch, infer_sidewalks=infer_sidewalks, generate_ai_line=generate_ai_line)))
+        tree_spacing_m=tree_spacing_m, ground_quality=ground_quality, auto_stitch=auto_stitch, infer_sidewalks=infer_sidewalks,
+        generate_ai_line=generate_ai_line, ground_mode=ground_mode, satellite_zoom=satellite_zoom,
+        local_dem_paths=dem_paths, local_dem_feather_m=float(local_dem_feather_m), local_ortho_paths=ortho_paths,
+        road_smoothing=float(road_smoothing), road_crown_pct=float(road_crown_pct))))
     server.job["log"].append(f"Terrain grid: {terrain_cell_m} m")
     global build_thread
     build_thread = threading.Thread(target=_build, args=(name, title, terrain_cell_m, parked_cars, tree_spacing_m, width, ground_quality),
-                     kwargs={"kind": kind, "points": points, "area": bool(area), "infer_sidewalks": infer_sidewalks, "auto_stitch": auto_stitch, "generate_ai_line": generate_ai_line}, daemon=True)
+                     kwargs={"kind": kind, "points": points, "area": bool(area), "infer_sidewalks": infer_sidewalks,
+                             "auto_stitch": auto_stitch, "generate_ai_line": generate_ai_line, "ground_mode": ground_mode,
+                             "satellite_zoom": satellite_zoom, "local_dem_paths": dem_paths,
+                             "local_dem_feather_m": float(local_dem_feather_m), "local_ortho_paths": ortho_paths,
+                             "road_smoothing": float(road_smoothing), "road_crown_pct": float(road_crown_pct)}, daemon=True)
     build_thread.start()
     return 200, {"ok": True, "plan": server.job["plan"]}
 
 
 def _build(name, title, terrain_cell_m=2, parked_cars=True, tree_spacing_m=0, width=100, ground_quality="sd", *, kind, points, area,
-           auto_stitch=False, generate_ai_line=True, infer_sidewalks=True):
+           auto_stitch=False, generate_ai_line=True, infer_sidewalks=True, ground_mode="procedural", satellite_zoom="auto",
+           local_dem_paths=(), local_dem_feather_m=80, local_ortho_paths=(), road_smoothing=0.0, road_crown_pct=0.0):
     phases = generator.AREA_PHASES if area else generator.PHASES
     for k, phase in enumerate(phases):
         if phase == "ai_line" and not generate_ai_line:
@@ -905,17 +927,31 @@ def _build(name, title, terrain_cell_m=2, parked_cars=True, tree_spacing_m=0, wi
             circuit = {"kind": kind, "points": points, "line": lap.coords, "length_m": lap.length_m}
         make_track(name, title, terrain_cell_m=terrain_cell_m, parked_cars=parked_cars, tree_spacing_m=tree_spacing_m,
                    corridor_width=width, ground_quality=ground_quality, circuit=circuit, auto_stitch=auto_stitch,
-                   infer_sidewalks=infer_sidewalks, generate_ai_line=generate_ai_line, ai_moves=not area and kind == "route")
+                   infer_sidewalks=infer_sidewalks, generate_ai_line=generate_ai_line, ai_moves=not area and kind == "route",
+                   ground_mode=ground_mode, satellite_zoom=satellite_zoom, local_dem_paths=local_dem_paths,
+                   local_dem_feather_m=local_dem_feather_m, local_ortho_paths=local_ortho_paths,
+                   road_smoothing=road_smoothing, road_crown_pct=road_crown_pct)
         server.job.update(state="done", ended=time.time(), result={
             "name": name, "kn5_bytes": 1500000, "seconds": 1.2, "tiles": 2, "area_m": None,
             "length_m": circuit.get("length_m", 250.0), "kind": kind})
     server.running["proc"] = None
 
 
+def _settings_view():
+    view = dict(server.settings_view())
+    view["satellite_provider"] = sat_settings["satellite_provider"]
+    view["satellite_url"] = sat_settings["satellite_url"]
+    view["satellite_api_key_set"] = bool(sat_settings["satellite_api_key"])
+    view.pop("satellite_api_key", None)
+    return view
+
+
 class Handler(server.Handler):
     """The page's server and what only the tests ask for."""
 
     def do_GET(self):
+        if self.path == "/api/settings":
+            return self._send(200, _settings_view())
         if self.path == "/__test/ground-weights":
             from app import trackdetail, trackedits, trackpaint
             now = trackedits.load(AC, "alpha")
@@ -945,11 +981,116 @@ class Handler(server.Handler):
         super().do_GET()
 
     def do_POST(self):
+        if self.path == "/api/browse-geotiff":
+            body = self._body()
+            if not isinstance(body, dict) or body.get("kind") not in ("dem", "ortho"):
+                return self._send(400, {"error": "Invalid GeoTIFF picker kind"})
+            if geotiff_browse["error"]:
+                return self._send(409, {"error": geotiff_browse["error"]})
+            calls.append(["browse-geotiff", body["kind"]])
+            return self._send(200, {"paths": list(geotiff_browse["paths"])})
+        if self.path == "/api/settings":
+            body = self._body()
+            new = {}
+            if "ac_path" in body:
+                p = os.path.normpath(body["ac_path"].strip()) if (body["ac_path"] or "").strip() else None
+                if p and not settings.is_ac(p):
+                    return self._send(400, {"error": "No Assetto Corsa folder there (content/tracks is missing)"})
+                new["ac_path"] = p
+            if "clean" in body:
+                new["clean"] = bool(body["clean"])
+            if "cores" in body:
+                new["cores"] = min(100, max(1, int(body["cores"])))
+            if "cache_gb" in body:
+                new["cache_gb"] = min(10000.0, max(0.0, float(body["cache_gb"])))
+            if "car" in body:
+                car = (body["car"] or "").strip() or None
+                if car and not os.path.isdir(os.path.join(settings.ac_path(), "content", "cars", car)):
+                    return self._send(400, {"error": "That car is not installed"})
+                new["car"] = car
+            if "debug_app" in body:
+                new["debug_app"] = bool(body["debug_app"])
+            if "weather_effects" in body:
+                if not isinstance(body["weather_effects"], bool):
+                    return self._send(400, {"error": "Weather effects must be on or off"})
+                new["weather_effects"] = body["weather_effects"]
+            if "satellite_provider" in body:
+                if body["satellite_provider"] not in ("esri", "custom"):
+                    return self._send(400, {"error": "Satellite provider must be esri or custom"})
+                sat_settings["satellite_provider"] = body["satellite_provider"]
+            if "satellite_url" in body:
+                url = body["satellite_url"]
+                if url is not None and not isinstance(url, str):
+                    return self._send(400, {"error": "Satellite URL must be text or null"})
+                cleaned = (url or "").strip() or None
+                if cleaned and not cleaned.startswith(("http://", "https://")):
+                    return self._send(400, {"error": "Satellite URL must start with http:// or https://"})
+                sat_settings["satellite_url"] = cleaned
+            if "satellite_api_key" in body:
+                key = body["satellite_api_key"]
+                if key is not None and not isinstance(key, str):
+                    return self._send(400, {"error": "Invalid satellite API key"})
+                sat_settings["satellite_api_key"] = (key or "").strip() or None
+            s = settings.save(new)
+            if "debug_app" in new or ("ac_path" in new and s["debug_app"]):
+                try:
+                    server.debugapp.sync(settings.ac_path(), s["debug_app"])
+                except OSError as e:
+                    return self._send(500, {"error": f"Track Debug app: {e}"})
+            return self._send(200, _settings_view())
+        if self.path == "/api/build":
+            body = self._body()
+            name = generator.slug(body.get("name") or "route")
+            mode = {"kind": "circuit"} if body.get("kind") == "circuit" else {}
+            return self._send(*start_build(
+                name, body.get("title") or name, [tuple(p) for p in body.get("points") or []],
+                body.get("width", 100), body.get("area"), body.get("terrain_cell_m", 2),
+                body.get("parked_cars", True), body.get("tree_spacing_m", 0),
+                body.get("ground_quality", "sd"), auto_stitch=body.get("auto_stitch", False),
+                infer_sidewalks=body.get("infer_sidewalks", True), generate_ai_line=body.get("generate_ai_line", True),
+                ground_mode=body.get("ground_mode", "procedural"), satellite_zoom=body.get("satellite_zoom", "auto"),
+                local_dem_paths=body.get("local_dem_paths") or (), local_dem_feather_m=body.get("local_dem_feather_m", 80),
+                local_ortho_paths=body.get("local_ortho_paths") or (), road_smoothing=body.get("road_smoothing", 0.0),
+                road_crown_pct=body.get("road_crown_pct", 0.0), **mode))
+        if self.path == "/api/rebuild":
+            body = self._body()
+            name = generator.slug(body.get("name") or "")
+            info = mytracks.load(os.path.join(settings.ac_path(), "content", "tracks", name))
+            if info is None:
+                return self._send(404, {"error": "No saved build settings for this track"})
+            if info.get("official"):
+                return self._send(409, {"error": "Published Map2Lap tracks cannot be rebuilt"})
+            title = info["title"]
+            mode = {"kind": "circuit", "circuit_source": name} if info.get("kind") == "circuit" else {}
+            edits = info.get("edits") or {}
+            if edits.get("aiCorrections") or edits.get("aiMargins"):
+                mode["ai_source"] = name
+            if body.get("copy"):
+                name, title = mytracks.copy_name(settings.ac_path(), name, title)
+            return self._send(*start_build(
+                name, title, [tuple(p) for p in info["points"]], body.get("width", info.get("width")),
+                info.get("area"), body.get("terrain_cell_m", info.get("terrain_cell_m", 2)),
+                body.get("parked_cars", info.get("parked_cars", True)),
+                body.get("tree_spacing_m", info.get("tree_spacing_m", 0)),
+                body.get("ground_quality", info.get("ground_quality", "sd")),
+                auto_stitch=body.get("auto_stitch", info.get("auto_stitch", False)),
+                infer_sidewalks=body.get("infer_sidewalks", info.get("infer_sidewalks", True)),
+                generate_ai_line=body.get("generate_ai_line", info.get("generate_ai_line", True)),
+                ground_mode=body.get("ground_mode", info.get("ground_mode", "procedural")),
+                satellite_zoom=body.get("satellite_zoom", info.get("satellite_zoom", "auto")),
+                local_dem_paths=body.get("local_dem_paths", info.get("local_dem_paths", ())),
+                local_dem_feather_m=body.get("local_dem_feather_m", info.get("local_dem_feather_m", 80)),
+                local_ortho_paths=body.get("local_ortho_paths", info.get("local_ortho_paths", ())),
+                road_smoothing=body.get("road_smoothing", info.get("road_smoothing", 0.0)),
+                road_crown_pct=body.get("road_crown_pct", info.get("road_crown_pct", 0.0)), **mode))
         if not self.path.startswith("/__test/"):
             return super().do_POST()
         body = self._body()
         if self.path == "/__test/reset":
             fill()
+        elif self.path == "/__test/browse-geotiff":
+            geotiff_browse["paths"] = list(body.get("paths") or ())
+            geotiff_browse["error"] = body.get("error")
         elif self.path == "/__test/feedback-news":
             ticket = next(report for report in reports if report["id"] == body["id"])
             if "status" in body:

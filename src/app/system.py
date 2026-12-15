@@ -344,6 +344,60 @@ def browse_folder(start):
     return os.path.normpath(path) if path else None
 
 
+FILES_PS = (
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms;"
+    "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = $env:M2L_TITLE;"
+    "$d.Filter = $env:M2L_FILTER; $d.Multiselect = $true;"
+    "if ($env:M2L_START -and (Test-Path $env:M2L_START)) { $d.InitialDirectory = $env:M2L_START };"
+    "$o = New-Object System.Windows.Forms.Form -Property @{TopMost = $true; ShowInTaskbar = $false; Opacity = 0;"
+    " FormBorderStyle = 'None'; StartPosition = 'CenterScreen'; Width = 1; Height = 1};"
+    "$o.Show(); $o.Activate();"
+    "if ($d.ShowDialog($o) -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames -join \"`n\" }; $o.Close()"
+)
+
+
+def pick_files(title="Select GeoTIFF files", patterns=(("GeoTIFF", "*.tif *.tiff"), ("All files", "*")), start=None):
+    """Open native multi-file dialog and return list of selected normalized file paths ([] on cancel)."""
+    if WIN:
+        ps_filter = "|".join(f"{label}|{';'.join(pat.split())}" for label, pat in patterns)
+        cmd, kw = ["powershell", "-NoProfile", "-STA", "-Command", FILES_PS], {
+            "env": {**os.environ, "M2L_TITLE": title, "M2L_FILTER": ps_filter, "M2L_START": start or ""},
+            "creationflags": subprocess.CREATE_NO_WINDOW,
+        }
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
+        return [os.path.normpath(line) for line in r.stdout.splitlines() if line.strip()]
+    if shutil.which("zenity"):
+        cmd = ["zenity", "--file-selection", "--multiple", "--separator=\n", f"--title={title}"]
+        for label, pat in patterns:
+            cmd.append(f"--file-filter={label} | {pat}")
+        if start and os.path.isdir(start):
+            cmd.append(f"--filename={start.rstrip('/')}/")
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return [os.path.normpath(line) for line in r.stdout.splitlines() if line.strip()]
+    if shutil.which("kdialog"):
+        flt = " ".join(pat for _label, pat in patterns)
+        cmd = ["kdialog", "--title", title, "--getopenfilename",
+               start if start and os.path.isdir(start) else os.path.expanduser("~"), flt, "--multiple", "--separate-output"]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return [os.path.normpath(line) for line in r.stdout.splitlines() if line.strip()]
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            try:
+                tk_types = [(label, tuple(pat.split())) for label, pat in patterns]
+                chosen = filedialog.askopenfilenames(title=title, filetypes=tk_types, initialdir=start or None)
+            finally:
+                root.destroy()
+            return [os.path.normpath(p) for p in chosen if p]
+        except Exception:
+            pass
+    raise NoPicker("No file picker on this system (zenity, kdialog, or tkinter): enter the GeoTIFF path manually")
+
+
 def free_ram_gb():
     """Free memory in GB (Windows: available physical memory; Linux: MemAvailable), else None."""
     if not WIN:

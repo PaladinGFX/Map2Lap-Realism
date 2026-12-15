@@ -1,5 +1,6 @@
 """Native generator ground detail for HD builds, using the same masks and shader as Editor saves."""
 from dataclasses import replace
+import io
 import json
 import os
 from pathlib import Path
@@ -94,6 +95,99 @@ def write(path, parts, log=print):
     temporary = str(path) + '.hd.tmp'
     try:
         kn5.without_faces(path, temporary, {}, change=kn5.Moved(vertices, {}, {}), materials=materials, textures=images)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+REALISM_ROAD_REPEAT_M = 4.0
+REALISM_MICRO_REPEAT_M = 8.0
+
+
+def _realism_mask(part):
+    """Read realism_mask.png from tile archive and pad to globally phase-locked UV_SCALE BC7 mask."""
+    with zipfile.ZipFile(editorinfo.side_file(part)) as archive:
+        data = json.loads(archive.read('tile.json'))
+        tx, ty = data['tile']
+        with Image.open(io.BytesIO(archive.read('realism_mask.png'))) as im:
+            rgba = np.asarray(im.convert('RGBA'), dtype=np.uint8)
+    inner_px = rgba.shape[0]
+    mask_px = int(round(inner_px / groundmaterial.UV_SCALE))
+    xs, ys = textures.ring_indices(inner_px, inner_px, (tx, ty), (mask_px, mask_px))
+    padded = Image.fromarray(rgba[ys[:, None], xs[None, :]], 'RGBA')
+    return f'ground_{tx}_{ty}', textures.bc7_weights(textures.dds_weights(padded))
+
+
+def _realism_details(mode):
+    """Generate shared 512 px PBR asphalt, verge, and (hybrid) micro-detail DDS textures + tangent normal maps."""
+    from scenery import roadtex
+    asphalt, asphalt_n = roadtex.make_pbr_asphalt(roadtex.SURFACE_PX)
+    verge, verge_n = roadtex.make_pbr_verge(roadtex.SURFACE_PX)
+    deck = roadtex.make_pbr_asphalt_standalone(roadtex.SURFACE_PX)
+    out = [
+        ('map2lap_sat_asphalt.dds', textures.dds_mipmaps(asphalt, alpha=True, independent=True, bc7=True)),
+        ('map2lap_sat_asphalt_n.dds', textures.dds_mipmaps(asphalt_n, alpha=False, bc7=True)),
+        ('map2lap_sat_verge.dds', textures.dds_mipmaps(verge, alpha=True, independent=True, bc7=True)),
+        ('map2lap_sat_verge_n.dds', textures.dds_mipmaps(verge_n, alpha=False, bc7=True)),
+        ('map2lap_sat_asphalt_deck.dds', textures.dds_mipmaps(deck, alpha=False, bc7=True)),
+    ]
+    if mode == 'hybrid':
+        micro, micro_n = roadtex.make_hybrid_micro(roadtex.SURFACE_PX)
+        out.extend([
+            ('map2lap_sat_micro.dds', textures.dds_mipmaps(micro, alpha=True, independent=True, bc7=True)),
+            ('map2lap_sat_micro_n.dds', textures.dds_mipmaps(micro_n, alpha=False, bc7=True)),
+        ])
+    return out
+
+
+def write_realism(path, parts, mode='hybrid', log=print):
+    """Apply satellite/hybrid PBR road, verge, and micro-detail multilayer shaders to a converted KN5."""
+    from track import parallel
+    if mode not in ('satellite', 'hybrid'):
+        return
+    scan = kn5.scan(path)
+    ground = {m.name for m in scan['materials'] if groundmaterial.is_ground(m.name)}
+    asphalt_idx = [i for i, m in enumerate(scan['materials']) if m.name == 'asphalt']
+    if not ground and not asphalt_idx:
+        return
+    sources = [part for part in parts if os.path.isfile(editorinfo.side_file(part))]
+    masks = {}
+    if ground and sources:
+        log(f'Realism ({mode}): embedding PBR road/verge layers and tile masks ...')
+        if len(sources) > 1:
+            with parallel.pool(parallel.workers(len(sources))) as pool:
+                got = list(pool.map(_realism_mask, sources))
+        else:
+            got = [_realism_mask(part) for part in sources]
+        masks = dict(got)
+    existing = {t[0] for t in scan['textures']}
+    images = [item for item in _realism_details(mode) if item[0] not in existing]
+    for name, raw in groundmaterial.textures():
+        if name not in existing:
+            images.append((name, raw))
+    materials = list(scan['materials'])
+    mult_road = (256.0 / REALISM_ROAD_REPEAT_M) / groundmaterial.UV_SCALE
+    mult_micro = (256.0 / REALISM_MICRO_REPEAT_M) / groundmaterial.UV_SCALE
+    for index, material in enumerate(materials):
+        if material.name in ground and material.name in masks:
+            mask_name = f'map2lap_sat_{material.name}.dds'
+            if mask_name not in existing:
+                images.append((mask_name, masks[material.name]))
+            base = next(name for slot, _, name in material.maps if slot == 'txDiffuse')
+            layers = {
+                'R': ('map2lap_sat_asphalt.dds', 'map2lap_sat_asphalt_n.dds', (mult_road, mult_road), True),
+                'G': ('map2lap_sat_verge.dds', 'map2lap_sat_verge_n.dds', (mult_road, mult_road), True),
+            }
+            if mode == 'hybrid':
+                layers['B'] = ('map2lap_sat_micro.dds', 'map2lap_sat_micro_n.dds', (mult_micro, mult_micro), True)
+            materials[index] = groundmaterial.classic(material, base, mask_name, layers)
+        elif material.name == 'asphalt' and not material.blend and not material.alpha_tested:
+            materials[index] = groundmaterial.world_colour(material, 'map2lap_sat_asphalt_deck.dds',
+                                                           repeat_m=REALISM_ROAD_REPEAT_M)
+    temporary = str(path) + '.realism.tmp'
+    try:
+        kn5.without_faces(path, temporary, {}, materials=materials, textures=images)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):

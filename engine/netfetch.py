@@ -52,7 +52,7 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 log = logging.getLogger("earthd.net")
 
@@ -79,12 +79,33 @@ TOKEN_EPS = 1e-4                # a token short by rounding (clock resolution) c
 OFFLINE_TEXT = "Offline - using cached data"
 
 NETLOG = os.environ.get("BNGE_NETLOG")      # debugging: every network request, one line each, from every process
+_SECRET_QUERY_KEYS = frozenset({"apikey", "api_key", "key", "access_token", "token", "auth", "signature", "sig",
+                                "secret", "x-api-key"})
+
+
+def redact_url(url):
+    """Return url with query secret parameters and userinfo masked so logs/errors never leak API keys. Pure."""
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(str(url))
+    except ValueError:
+        return "<invalid-url>"
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = "***@" + netloc.rsplit("@", 1)[1]
+    query = parts.query
+    if query:
+        pairs = [(k, "***" if k.lower() in _SECRET_QUERY_KEYS else v)
+                 for k, v in parse_qsl(query, keep_blank_values=True)]
+        query = urlencode(pairs)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
 
 
 def _netlog(url, headers, status, body):
     """Append "<unix time> <pid> <status> <bytes> <url> <range>" to the BNGE_NETLOG file (one write per line:
     whole lines from every process)."""
-    line = (f"{time.time():.3f} {os.getpid()} {status} {len(body or b'')} {url} "
+    line = (f"{time.time():.3f} {os.getpid()} {status} {len(body or b'')} {redact_url(url)} "
             f"{(headers or {}).get('Range', '-')}\n")
     try:
         fd = os.open(NETLOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
@@ -265,6 +286,14 @@ def _regional_policies():
 
 POLICIES.update(_regional_policies())
 DEFAULT_POLICY = HostPolicy()
+# Satellite ground tile hosts (scenery/satellite.py): kept separate from POLICIES so SOURCES.md registry checks stay exact.
+SATELLITE_POLICIES = {
+    "server.arcgisonline.com": HostPolicy(rate=15.0, burst=40.0, max_conc=6, daily_budget=80000,
+                                          allow_prefetch=True, offline_ok=True, miss_ttl=90 * DAY,
+                                          optional=True, **TILE_HOST),
+}
+CUSTOM_SATELLITE_POLICY = HostPolicy(rate=8.0, burst=20.0, max_conc=4, daily_budget=50000,
+                                     allow_prefetch=True, miss_ttl=30 * DAY, optional=True, **TILE_HOST)
 
 # What each source gives the world, and what the player gets while it does not answer ("in case
 # a certain source is not responding ... tell the player what that source effects"). Shown after the host in the
@@ -709,7 +738,11 @@ class Fetcher:
     # --- hosts and policies ------------------------------------------------------------------
     def policy(self, host):
         # (a lane, "host#name": the host's own policy, its own bucket and breaker: get's lane)
-        return self.policies.get(host.split("#", 1)[0], self.default_policy)
+        base = host.split("#", 1)[0]
+        got = self.policies.get(base)
+        if got is not None:
+            return got
+        return SATELLITE_POLICIES.get(base, self.default_policy)
 
     def host(self, name):
         with self._lock:
@@ -844,15 +877,16 @@ class Fetcher:
 
     def _admit(self, url, kind, lane=None):
         """Everything before the network: (Host, is_probe). The caller then _acquire()s per attempt."""
+        safe = redact_url(url)
         if self.offline_flag:
-            raise Offline(f"offline: {url}", url, host_of(url))
+            raise Offline(f"offline: {safe}", safe, host_of(url))
         h = self.host(host_of(url) + ("#" + lane if lane else ""))
-        self._check_policy(h, url, kind)
-        self._check_budget(h, url, kind)
+        self._check_policy(h, safe, kind)
+        self._check_budget(h, safe, kind)
         ok, probe, wait = h.breaker.allow()
         if not ok:
             self._bump(h, "unavailable")
-            raise HostUnavailable(f"{h.name} unavailable for {wait:.0f} s (circuit open)", url, h.name,
+            raise HostUnavailable(f"{h.name} unavailable for {wait:.0f} s (circuit open)", safe, h.name,
                                   retry_after=wait)
         return h, probe
 
@@ -884,6 +918,7 @@ class Fetcher:
 
     def _get(self, url, kind, headers, lane):
         h, probe = self._admit(url, kind, lane)
+        safe = redact_url(url)
         p = h.policy
         attempts = 1 if probe else max(1, p.max_attempts)
         hd = self.headers(h.name, headers)
@@ -896,10 +931,10 @@ class Fetcher:
                     ok, probe2, wait = h.breaker.allow()   # another worker may have opened it meanwhile
                     if not ok:
                         self._bump(h, "unavailable")
-                        raise HostUnavailable(f"{h.name} unavailable for {wait:.0f} s (circuit open)", url,
+                        raise HostUnavailable(f"{h.name} unavailable for {wait:.0f} s (circuit open)", safe,
                                               h.name, retry_after=wait)
                     probe = probe or probe2
-                sem = self._acquire(h, url, kind)
+                sem = self._acquire(h, safe, kind)
                 try:
                     self._count(h, "requests")
                     t0 = self.clock()
@@ -909,7 +944,7 @@ class Fetcher:
                         self._count(h, "errors")
                         self._failed(h)
                         probe = False
-                        err = FetchFailed(f"{url}: {type(e).__name__}: {e}", url, h.name)
+                        err = FetchFailed(f"{safe}: {type(e).__name__}: {e}", safe, h.name)
                         continue
                     elapsed = self.clock() - t0
                     if body and len(body) >= RATE_MIN_BYTES and elapsed > 0:
@@ -919,7 +954,7 @@ class Fetcher:
                         _netlog(url, hd, status, body)
                 finally:
                     sem.release()
-                res = self._classify(h, url, status, {k.lower(): v for k, v in (rh or {}).items()}, body, elapsed)
+                res = self._classify(h, safe, status, {k.lower(): v for k, v in (rh or {}).items()}, body, elapsed)
                 probe = False               # the breaker has its verdict
                 if isinstance(res, Response):
                     return res
@@ -935,6 +970,7 @@ class Fetcher:
 
     def _classify(self, h, url, status, rh, body, elapsed):
         """A Response (success) or the error for this attempt; updates counters and the breaker."""
+        safe = redact_url(url)
         p = h.policy
         self._count(h, "bytes", len(body or b""))
         cls = f"s{status // 100}xx" if 200 <= status < 600 else "errors"
@@ -944,7 +980,7 @@ class Fetcher:
             head = (body or b"")[:64].lstrip().lower()
             if p.binary and ("text/html" in ctype or head.startswith((b"<!doctype html", b"<html"))):
                 self._failed(h)
-                return BadResponse(f"{url}: an HTML page instead of data", url, h.name, status=status)
+                return BadResponse(f"{safe}: an HTML page instead of data", safe, h.name, status=status)
             if p.slow_ms is not None and elapsed * 1000 > p.slow_ms:
                 self._failed(h)
             else:
@@ -953,10 +989,10 @@ class Fetcher:
         if status in (404, 410):
             self._count(h, "s404")
             self._succeeded(h)              # the host answered: it is healthy
-            return NotFound(f"{url}: HTTP {status}", url, h.name, status=status)
+            return NotFound(f"{safe}: HTTP {status}", safe, h.name, status=status)
         if status == 412:                   # If-Match: the file changed (a Layercake file's weekly rewrite); the host
             self._succeeded(h)              # is healthy, rangeread asks for the new version (Changed)
-            return FetchFailed(f"{url}: HTTP 412", url, h.name, status=status)
+            return FetchFailed(f"{safe}: HTTP 412", safe, h.name, status=status)
         ra = parse_retry_after(rh.get("retry-after"), self.wall()) if status in (429, 503) else None
         if status == 429:
             self._count(h, "s429")
@@ -965,16 +1001,16 @@ class Fetcher:
             h.breaker.trip(ra)
             self._count(h, "trips")
             log.warning("net: %s answered %d, Retry-After %.0f s: paused", h.name, status, ra)
-            return RateLimited(f"{url}: HTTP {status}, retry after {ra:.0f} s", url, h.name, retry_after=ra,
+            return RateLimited(f"{safe}: HTTP {status}, retry after {ra:.0f} s", safe, h.name, retry_after=ra,
                                status=status)
         if 300 <= status < 400 and p.redirect_limited:
             self._failed(h)
-            return RateLimited(f"{url}: HTTP {status} redirect (rate limited)", url, h.name, status=status)
+            return RateLimited(f"{safe}: HTTP {status} redirect (rate limited)", safe, h.name, status=status)
         if status == 429:
             self._failed(h)
-            return RateLimited(f"{url}: HTTP 429", url, h.name, status=status)
+            return RateLimited(f"{safe}: HTTP 429", safe, h.name, status=status)
         self._failed(h)
-        return FetchFailed(f"{url}: HTTP {status}", url, h.name, status=status)
+        return FetchFailed(f"{safe}: HTTP {status}", safe, h.name, status=status)
 
     def _failed(self, h):
         if h.breaker.failure():

@@ -11,6 +11,7 @@ from .settings import (
     SLOPE_RUN, T_MAX, UNDER_FLAT_M, UNDER_GRADE, UNDER_JOINT_FADE_M, UNDER_JOINT_FLAT_M, UNDER_MAX_DROP_M,
     UNDER_MAX_GRADE
 )
+from .profiles import _t_max_eff
 from .points import PlanPack, _end_onward, grade_points
 
 
@@ -136,7 +137,7 @@ def regrade_past_ends(px, py, base, plans, out, lift=0.0, pack=None, upper=False
                 continue
             u /= lu
             ahead = ((px - end[0]) * u[0] + (py - end[1]) * u[1]) > d
-            reach = np.hypot(px - end[0], py - end[1]) <= p.half + T_MAX + d
+            reach = np.hypot(px - end[0], py - end[1]) <= p.half + _t_max_eff() + d
             js = np.flatnonzero(ahead & reach)
             if not len(js):
                 continue

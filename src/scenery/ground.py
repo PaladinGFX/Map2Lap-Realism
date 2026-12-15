@@ -14,6 +14,7 @@ Unlike BeamNG.Earth: the mapped paths (PATHS), which it leaves out, are painted 
 Unlike BeamNG.Earth: visible terrain = physics terrain (there the visible terrain lies 4 cm lower because a road mesh
 lies on top as well; here there is none, the asphalt is the terrain texture).
 """
+import io
 import os
 
 import numpy as np
@@ -23,12 +24,14 @@ import blockworker
 import acgrid
 import fast
 import grading as gradingmod
+import localdem
 import mapgeom
+import netfetch
 import roadmesh
 import roads as roadsmod
 import surface as surfacemod
 
-from scenery import groundcover, leisure, roadpaint, structurecut, wallcut, water
+from scenery import groundcover, leisure, roadpaint, satellite, structurecut, wallcut, water
 from track import groundmaterial
 from track.textures import ring_indices
 
@@ -88,6 +91,27 @@ SURF_AC = {surfacemod.ASPHALT: "1ROAD", surfacemod.COBBLE: "1ROAD", surfacemod.D
            surfacemod.LAWN: "1GRASS", surfacemod.MUD: "1GRASS", surfacemod.SNOW: "1GRASS", surfacemod.DIRT: "1GRASS"}
 
 _tex = {}                       # per process: loaded textures (name -> array H x W x 3)
+_sat_state = {}                 # per process: cached fetcher & LocalOrtho for satellite/hybrid tiles
+
+
+def ground_mode():
+    """Active ground rendering mode: 'procedural', 'satellite', or 'hybrid'."""
+    mode = os.environ.get("BNE_GROUND_MODE", "procedural").strip().lower()
+    return mode if mode in ("procedural", "satellite", "hybrid") else "procedural"
+
+
+def _sat_context():
+    """Return cached (fetcher, LocalOrtho or None, offline_flag) for this worker process."""
+    ortho_raw = os.environ.get("BNE_LOCAL_ORTHO_PATHS", "")
+    key = ortho_raw
+    got = _sat_state.get(key)
+    if got is None:
+        paths = localdem.parse_paths(ortho_raw)
+        ortho = satellite.LocalOrtho(paths) if paths else None
+        s = blockworker._s
+        fetcher = getattr(getattr(s, "dem", None), "fetcher", None) or netfetch.Fetcher(offline=False)
+        got = _sat_state[key] = (fetcher, ortho)
+    return got
 
 
 def _texture(path, px):
@@ -428,7 +452,7 @@ def build(frame, aid, tx, ty, g, dem, zoom, depth, md, tex_src, gc_dir, out_tex,
     groups = {name: faces[(prefixes == name)[inverse]] for name in np.unique(prefixes)}
     UV = phased_uv(np.c_[(P[:, 0] - x0) / TILE, (P[:, 1] - y0 + lift) / TILE], (tx, ty))
 
-    # looks: comic ground, the roads on top
+    # looks: procedural comic ground OR georeferenced satellite/hybrid orthophoto with PBR road/verge masks
     sp = TILE / TEX_PX
     col, row = np.meshgrid(np.arange(TEX_PX), np.arange(TEX_PX))
     wx, wy = x0 + (col + 0.5) * sp, y1 - (row + 0.5) * sp
@@ -447,6 +471,17 @@ def build(frame, aid, tx, ty, g, dem, zoom, depth, md, tex_src, gc_dir, out_tex,
     if paint is not None:
         paint.base(names, ids.reshape(mats.shape)[::-1])
         paint.roads(frame, feats, getattr(s.surface, "urban", None), getattr(s, "widths", None))
+
+    mode = ground_mode()
+    if mode in ("satellite", "hybrid"):
+        img = _build_realism(
+            mode, frame, s, tx, ty, x0, y0, x1, y1, wx, wy, sp, feats, paths, opened, keep,
+            md, gc_dir, paint, dry, t, pm, names, submerged, mi, mj, paint_rows, approach_strips,
+            road_footprints, log,
+        )
+        Image.fromarray(phased(np.clip(img, 0, 255).astype(np.uint8), (tx, ty))).save(out_tex, quality=90)
+        return P, UV, groups, out_tex
+
     img = np.zeros((TEX_PX, TEX_PX, 3), np.float32)
     for k, name in enumerate(names):
         m = pm == k
@@ -566,3 +601,167 @@ def build(frame, aid, tx, ty, g, dem, zoom, depth, md, tex_src, gc_dir, out_tex,
                          cuts=cuts)
     Image.fromarray(phased(np.clip(img, 0, 255).astype(np.uint8), (tx, ty))).save(out_tex, quality=88)
     return P, UV, groups, out_tex
+
+
+_REALISM_ROAD_BASE = {
+    "concrete": (244.0, 242.0, 236.0),
+    "cobble": (232.0, 230.0, 224.0),
+    "service": (238.0, 238.0, 240.0),
+    "minor": (233.0, 233.0, 236.0),
+    "main": (230.0, 230.0, 233.0),
+    "motorway": (222.0, 222.0, 226.0),
+}
+_VERGE_BASE_RGB = np.array([235.0, 232.0, 224.0], np.float32)
+_VERGE_RAMP_M = 1.0
+
+
+def _build_realism(mode, frame, s, tx, ty, x0, y0, x1, y1, wx, wy, sp, feats, paths, opened, keep,
+                   md, gc_dir, paint, dry, t, pm, names, submerged, mi, mj, paint_rows, approach_strips,
+                   road_footprints, log):
+    """Compose satellite/hybrid tile txDiffuse image with near-white road wear, feathered verge, and RGBA shader mask."""
+    sat_zoom = os.environ.get("BNE_SAT_ZOOM", "auto")
+    fetcher, ortho = _sat_context()
+    try:
+        sat_rgb, _used = satellite.render_tile(frame, tx, ty, TEX_PX, fetcher=fetcher, zoom=sat_zoom, ortho=ortho,
+                                               tone=True, log=log)
+        img = sat_rgb.astype(np.float32)
+    except Exception as exc:
+        log(f"Satellite imagery unavailable for tile ({tx},{ty}), using procedural base: {type(exc).__name__}")
+        img = np.zeros((TEX_PX, TEX_PX, 3), np.float32)
+        for k, name in enumerate(names):
+            m = pm == k
+            if m.any():
+                rgb = _sample(_texture(os.path.join(gc_dir, f"{name}.png"), int(round(TERRAIN_UV_M / sp))),
+                              wx[m], wy[m], TERRAIN_UV_M)
+                img[m] = rgb
+
+    road_mask = np.zeros((TEX_PX, TEX_PX), np.float32)
+    gravel_mask = np.zeros((TEX_PX, TEX_PX), np.float32)
+
+    def _paint_road_diffuse(alpha_u8, look_name, worn_flag):
+        am = alpha_u8 > 0
+        if not am.any():
+            return
+        w = (alpha_u8[am] / 255.0)
+        nonlocal road_mask
+        road_mask[am] = np.maximum(road_mask[am], w)
+        base_col = np.array(_REALISM_ROAD_BASE.get(look_name, (230.0, 230.0, 233.0)), np.float32)
+        road = np.broadcast_to(base_col, (int(am.sum()), 3)).copy()
+        if look_name in CALM:
+            road *= (1.0 + MOTTLE[1] * groundcover._noise(wx[am], wy[am], MOTTLE[0], 83))[:, None]
+        if worn_flag and look_name in WEAR:
+            road = _wear(road, wx[am], wy[am], WEAR[look_name] * 0.5)
+        img[am] = img[am] * (1.0 - w[:, None]) + road * w[:, None]
+
+    pads = s.surface.fuel_pads(keep["lat"].ravel(), keep["lon"].ravel()) if getattr(s.surface, "gas_pads", False) else []
+    if pads:
+        mask = Image.new("L", (TEX_PX, TEX_PX), 0)
+        draw = ImageDraw.Draw(mask)
+        for pla, plo in pads:
+            e, nn, _ = frame.geodetic_to_enu(np.asarray(pla), np.asarray(plo), np.zeros(len(pla)))
+            draw.polygon(list(zip(((np.asarray(e) - x0) / sp).tolist(), ((y1 - np.asarray(nn)) / sp).tolist())),
+                         fill=255)
+        arr = np.asarray(mask)
+        _paint_road_diffuse(arr, "service", False)
+        if paint is not None:
+            paint.layer("road_asphalt", arr, repeat=ROAD_LOOKS["service"][1], brightness=1.0, road_class="service")
+
+    road_names = list(ROAD_LOOKS)
+    if paths:
+        px = 1.0 / sp
+        segs = np.concatenate([np.c_[(xy[:-1, 0] - x0) * px, (y1 - xy[:-1, 1]) * px, (xy[1:, 0] - x0) * px,
+                                     (y1 - xy[1:, 1]) * px] for xy, *_ in paths])
+        hws = np.concatenate([np.full(len(xy) - 1, hw * px) for xy, hw, *_ in paths])
+        look = np.concatenate([np.full(len(xy) - 1, road_names.index(lk), np.uint8) for xy, _hw, _k, lk in paths])
+        for k, name in enumerate(road_names):
+            sel = look == k
+            if not sel.any():
+                continue
+            alpha = roadpaint.mask(TEX_PX, segs[sel], hws[sel], {})
+            if not alpha.any():
+                continue
+            if name in ("gravel", "dirt"):
+                am = alpha > 0
+                gravel_mask[am] = np.maximum(gravel_mask[am], alpha[am] / 255.0)
+            else:
+                _paint_road_diffuse(alpha, name, False)
+            if paint is not None:
+                texname, rep, bright = ROAD_LOOKS[name]
+                paint.layer(texname, alpha, repeat=rep, brightness=bright, road_class=name)
+
+    if feats:
+        ro = []
+        rings = [] if paint_rows else None
+        got = surfacemod._road_segments(frame, x0, y0, TILE, TEX_PX, TEX_PX, feats, s.surface.urban, s.widths,
+                                        roads_of=ro, rings=rings)
+        if got is not None:
+            segs, hws, kind = got
+            got = (segs, hws, _segment_looks(frame, x0, y0, feats, s.surface.urban, s.widths, kind, ro))
+        more = _open_segments(frame, x0, y1, opened, rings)
+        if more is not None:
+            got = more if got is None else tuple(np.concatenate([a, b]) for a, b in zip(got, more))
+        if got is not None:
+            segs, hws, look = got
+            if road_footprints is not None:
+                xy = segs.reshape(-1, 2, 2) * [sp, -sp] + [x0, y1]
+                road_footprints.append((xy, hws * sp))
+            asphalt = np.asarray([tex == "road_asphalt" for tex, _, _ in ROAD_LOOKS.values()])[look]
+            cuts = roadpaint.terminal_cuts(segs, hws, rings, paint_rows, x0, y1, sp,
+                                           asphalt=asphalt, strips=approach_strips)
+            shoulder_raw = np.zeros((TEX_PX, TEX_PX), np.float32)
+            for k, name in enumerate(road_names):
+                sel = look == k
+                if not sel.any():
+                    continue
+                texname, rep, bright = ROAD_LOOKS[name]
+                planes = {j: cuts[i] for j, i in enumerate(np.flatnonzero(sel)) if i in cuts} if cuts and texname == "road_asphalt" else {}
+                alpha = roadpaint.mask(TEX_PX, segs[sel], hws[sel], planes)
+                if not alpha.any():
+                    continue
+                if name in ("gravel", "dirt"):
+                    am = alpha > 0
+                    gravel_mask[am] = np.maximum(gravel_mask[am], alpha[am] / 255.0)
+                else:
+                    _paint_road_diffuse(alpha, name, True)
+                    sh = roadpaint.mask(TEX_PX, segs[sel], hws[sel] + (_VERGE_RAMP_M * 0.65 / sp), planes)
+                    shoulder_raw = np.maximum(shoulder_raw, sh.astype(np.float32) / 255.0)
+                if paint is not None:
+                    paint.layer(texname, alpha, repeat=rep, brightness=bright, road_class=name)
+            if shoulder_raw.any():
+                blurred = groundcover._box_blur(shoulder_raw, max(1, round(_VERGE_RAMP_M * 0.75 / sp)))
+                shoulder = np.clip(blurred * 1.35, 0.0, 1.0) * (1.0 - road_mask)
+                gravel_mask = np.maximum(gravel_mask, shoulder)
+
+    # Blend gravel/shoulder regions cleanly toward bright neutral verge diffuse so detailG never double-darkens
+    g_only = np.clip(gravel_mask * (1.0 - road_mask), 0.0, 1.0)
+    if g_only.any():
+        gm = g_only > 0
+        gw = g_only[gm][:, None]
+        img[gm] = img[gm] * (1.0 - gw) + _VERGE_BASE_RGB * gw
+
+    if paint is not None:
+        r_w = np.clip(road_mask, 0.0, 1.0)
+        g_w = g_only
+        rest = np.clip(1.0 - r_w - g_w, 0.0, 1.0)
+        if mode == "hybrid":
+            b_w, a_w = rest, np.zeros_like(rest)
+        else:
+            b_w, a_w = np.zeros_like(rest), rest
+        inner_px = (TEX_PX - 2 * GUARD_PX) // 4
+        rgba_small = np.stack([
+            np.asarray(Image.fromarray(np.asarray(ch, np.float32), "F").resize((inner_px, inner_px), Image.Resampling.BILINEAR), np.float32)
+            for ch in (r_w, g_w, b_w, a_w)
+        ], axis=-1)
+        rgba_small = np.clip(rgba_small, 0.0, 1.0)
+        total = np.maximum(rgba_small.sum(axis=2, keepdims=True), 1e-6)
+        rgba_u8 = np.clip(np.rint(rgba_small * (255.0 / total)), 0, 255).astype(np.uint8)
+        # Ensure exact 255 channel sum by fixing rounding residue on dominant channel
+        diff = 255 - rgba_u8.sum(axis=2, dtype=np.int16)
+        dom = rgba_u8.argmax(axis=2)
+        yy, xx = np.ogrid[:inner_px, :inner_px]
+        rgba_u8[yy, xx, dom] = np.clip(rgba_u8[yy, xx, dom].astype(np.int16) + diff, 0, 255).astype(np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(rgba_u8, "RGBA").save(buf, "PNG")
+        paint.zip.writestr("realism_mask.png", buf.getvalue())
+
+    return img

@@ -1,11 +1,13 @@
 """Track codes: a track's inputs in one line to share (M2L1 defaults, M2L2 scenery/grid options, M2L3 HD ground,
-M2L4 Auto-Stitch, M2L5 deferred AI line, M2L6 mapped sidewalks only).
+M2L4 Auto-Stitch, M2L5 deferred AI line, M2L6 mapped sidewalks only, M2L7 realism ground/smoothing options).
 
 A build is a function of its inputs (the pins and corridor width, or the area), the Map2Lap version and the map data
 (nothing in it is random: positions are hashed), so the code holds the inputs and the track version they were built
 with: {"v": track version, "t": title, "p": [[lat, lon], ...], "w": corridor m} or {"v", "t", "a": [S, W, N, E]},
 compact JSON, deflated, base64url; optional g/c/s/q/j/i hold terrain spacing, parked cars, minimum tree spacing, ground quality,
-Auto-Stitch (structure joins) and build-time AI line generation.
+Auto-Stitch (structure joins) and build-time AI line generation; optional m/z/r/n hold portable realism choices
+(ground_mode, satellite_zoom, road_smoothing, road_crown_pct). Machine-local file paths and custom satellite credentials
+are never serialized into track codes.
 On a points code, "k": "circuit" closes the lap back to pin 1. A points code without k is a Route.
 The route itself is not in it: OSRM routes the pins again (on today's map).
 """
@@ -14,14 +16,15 @@ import json
 import zlib
 
 from app import buildoptions
-from app.buildoptions import terrain_cell
+from app.buildoptions import terrain_cell  # noqa: F401
 
 PREFIX = "M2L1-"
 GRID_PREFIX = "M2L2-"       # older apps must refuse new build choices rather than silently ignoring them
-HD_PREFIX = "M2L3-"          # source ground textures require HD-aware apps
-STITCH_PREFIX = "M2L4-"      # Auto-Stitch requires apps that build it (all of them HD-aware)
-AI_PREFIX = "M2L5-"          # older apps would generate the AI line during the build
+HD_PREFIX = "M2L3-"         # source ground textures require HD-aware apps
+STITCH_PREFIX = "M2L4-"     # Auto-Stitch requires apps that build it (all of them HD-aware)
+AI_PREFIX = "M2L5-"         # older apps would generate the AI line during the build
 SIDEWALK_PREFIX = "M2L6-"
+REALISM_PREFIX = "M2L7-"    # ground_mode, satellite_zoom, road_smoothing, road_crown_pct
 DIGITS = 6                  # decimals of a coordinate (11 cm)
 MAX_CHARS = 20000           # a pasted code longer than this is no code
 
@@ -49,6 +52,20 @@ def encode(info):
         d["j"] = True
     if not options["generate_ai_line"]:
         d["i"] = False
+    has_realism = (
+        options["ground_mode"] != "procedural"
+        or options["satellite_zoom"] != "auto"
+        or options["road_smoothing"] != 0.0
+        or options["road_crown_pct"] != 0.0
+    )
+    if options["ground_mode"] != "procedural":
+        d["m"] = options["ground_mode"]
+    if options["satellite_zoom"] != "auto":
+        d["z"] = options["satellite_zoom"]
+    if options["road_smoothing"] != 0.0:
+        d["r"] = round(options["road_smoothing"], 4)
+    if options["road_crown_pct"] != 0.0:
+        d["n"] = round(options["road_crown_pct"], 4)
     if info.get("area"):
         d["a"] = [round(float(v), DIGITS) for v in info["area"]]
     else:
@@ -57,16 +74,24 @@ def encode(info):
         if info.get("kind") == "circuit":
             d["k"] = "circuit"
     raw = json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    prefix = (SIDEWALK_PREFIX if not options["infer_sidewalks"] else
-              AI_PREFIX if not options["generate_ai_line"] else STITCH_PREFIX if options["auto_stitch"] else HD_PREFIX if options["ground_quality"] == "hd"
-              else GRID_PREFIX if options != buildoptions.DEFAULTS else PREFIX)
+    has_legacy = any(options[k] != buildoptions.DEFAULTS[k] for k in buildoptions.LEGACY_KEYS)
+    prefix = (
+        REALISM_PREFIX if has_realism else
+        SIDEWALK_PREFIX if not options["infer_sidewalks"] else
+        AI_PREFIX if not options["generate_ai_line"] else
+        STITCH_PREFIX if options["auto_stitch"] else
+        HD_PREFIX if options["ground_quality"] == "hd" else
+        GRID_PREFIX if has_legacy else
+        PREFIX
+    )
     return prefix + base64.urlsafe_b64encode(zlib.compress(raw, 9)).decode("ascii").rstrip("=")
 
 
 def decode(code):
     """The track version, title and build settings of a code, with kind for points codes. BadCode if invalid. Pure."""
     code = "".join(str(code or "").split())        # (pasted with line breaks or spaces)
-    prefix = next((p for p in (PREFIX, GRID_PREFIX, HD_PREFIX, STITCH_PREFIX, AI_PREFIX, SIDEWALK_PREFIX) if code.startswith(p)), None)
+    prefixes = (PREFIX, GRID_PREFIX, HD_PREFIX, STITCH_PREFIX, AI_PREFIX, SIDEWALK_PREFIX, REALISM_PREFIX)
+    prefix = next((p for p in prefixes if code.startswith(p)), None)
     if prefix is None or len(code) > MAX_CHARS:
         raise BadCode("not a Map2Lap track code")
     body = code[len(prefix):]
@@ -74,11 +99,26 @@ def decode(code):
         d = json.loads(zlib.decompress(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))).decode("utf-8"))
         if "k" in d and (d["k"] != "circuit" or "a" in d):
             raise ValueError("kind")
-        out = {"track_version": d.get("v"), "title": str(d.get("t") or ""),
-               **buildoptions.checked({"infer_sidewalks": d.get("f", True), "terrain_cell_m": d.get("g", 2), "parked_cars": d.get("c", True),
-                                       "tree_spacing_m": d.get("s", 0), "ground_quality": d.get("q", "sd"),
-                                       "auto_stitch": d.get("j", False), "generate_ai_line": d.get("i", True),
-                                       "area": d.get("a")})}
+        if prefix != REALISM_PREFIX and any(k in d for k in ("m", "z", "r", "n")):
+            raise ValueError("realism")
+        out = {
+            "track_version": d.get("v"),
+            "title": str(d.get("t") or ""),
+            **buildoptions.checked({
+                "infer_sidewalks": d.get("f", True),
+                "terrain_cell_m": d.get("g", 2),
+                "parked_cars": d.get("c", True),
+                "tree_spacing_m": d.get("s", 0),
+                "ground_quality": d.get("q", "sd"),
+                "auto_stitch": d.get("j", False),
+                "generate_ai_line": d.get("i", True),
+                "ground_mode": d.get("m", "procedural"),
+                "satellite_zoom": d.get("z", "auto"),
+                "road_smoothing": d.get("r", 0.0),
+                "road_crown_pct": d.get("n", 0.0),
+                "area": d.get("a"),
+            }),
+        }
         if "a" in d:
             s, w, n, e = (float(v) for v in d["a"])
             if not (-90 <= s < n <= 90 and -180 <= w < e <= 180):

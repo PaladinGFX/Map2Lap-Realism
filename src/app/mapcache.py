@@ -24,6 +24,7 @@ import time
 from app.paths import ROOT
 
 CACHE = os.path.join(ROOT, "cache")
+SATELLITE_DIR = "satellite"         # cached ESRI / EOX / custom XYZ satellite imagery (trimmed and cleared with build cache)
 KEEP = {"netstats", "gravity"}      # never: the daily request budgets, one-off downloads (like cache.py)
 WHOLE = {"mapdata-mirror"}      # whole entries only (prune_mirror): removing a single file would break its entry
 # Existing paths are kept so separating the budgets does not invalidate prepared Editor data. Add a new Editor cache

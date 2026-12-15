@@ -27,7 +27,7 @@ import {CardCode, PlayButton, StatusCard} from "./components/StatusCard";
 import {KunosMap} from "./components/KunosMap";
 import {TrackMap} from "./components/TrackMap";
 import {ThemeSwitch} from "./components/ThemeSwitch";
-import {useBuild} from "./hooks/useBuild";
+import {trackBuildOptions, useBuild} from "./hooks/useBuild";
 import {useControls} from "./hooks/useControls";
 import {useCspStatus} from "./hooks/useCspStatus";
 import {useNewTrack, type MapMove} from "./hooks/useNewTrack";
@@ -133,7 +133,9 @@ export function App() {
   const version = settings.settings?.version ?? "";
   const release = useRelease(settings.settings?.version);
   const attention = settingsAttention(installation, release.newer);
-  const build = useBuild(() => setShowResult(true), () => void reload());
+  const build = useBuild(() => setShowResult(true), s => {
+    void reload().then(() => { if (s.state === "done") setRebuildOptions({}); });
+  });
   const {starting, choose, dialog: playDialog} = usePlay();
   const {controls, save: saveControls} = useControls();
 
@@ -164,9 +166,7 @@ export function App() {
   const showBuildOptions = tab === "new" || (!!picked && !picked.edited && !picked.official);
   const pickedOfficial = picked?.official;
   const installingPicked = official.installing && official.installing.id === pickedOfficial?.id ? official.installing : null;
-  const options: BuildOptions = mine ? {infer_sidewalks: picked?.infer_sidewalks ?? true, terrain_cell_m: picked?.terrain_cell_m ?? 2, parked_cars: picked?.parked_cars ?? true,
-    tree_spacing_m: picked?.tree_spacing_m ?? 0, ground_quality: picked?.ground_quality ?? "sd", auto_stitch: picked?.auto_stitch ?? false,
-    generate_ai_line: picked?.generate_ai_line ?? true, ...(picked ? rebuildOptions[picked.name] : {})} : track.options;
+  const options: BuildOptions = mine ? trackBuildOptions(picked, picked ? rebuildOptions[picked.name] : undefined) : track.options;
   const setOptions = (value: Partial<BuildOptions>) => {
     if (mine && picked) setRebuildOptions(old => ({...old, [picked.name]: {...old[picked.name], ...value}}));
     else track.setOptions(value);
